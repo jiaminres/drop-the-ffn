@@ -1,0 +1,20 @@
+# Local datasets, upstream weights and generated training artifacts
+/assets/
+/runs/
+/TinyStories_experiment.zip
+*.pt
+*.pth
+*.safetensors
+
+# Python environments and local tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+.vscode/
+.env
+.env.*
+.DS_Store
+Thumbs.db
