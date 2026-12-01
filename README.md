@@ -4,7 +4,19 @@
 
 [简体中文](README.zh-CN.md) · [PyTorch module](channel_mixer.py) · [Validation measurements](results/validation.csv)
 
-What happens if you remove the static feed-forward network (FFN / MLP) from every Transformer block? In this TinyStories experiment, each token generates a small attention matrix over its own hidden channels. The token-attention layers still handle communication between positions.
+**Self-attention lets a token use its activations to decide which tokens to read. Can a channel use the same scoring idea to decide which channels to read and take over the FFN's job?** Drop the FFN tests that question on TinyStories.
+
+## From token rows to channel columns
+
+Picture the hidden state as a table with one row per token and one column per hidden channel.
+
+| Operation | What gets mixed | Where the forward-pass weights come from |
+| --- | --- | --- |
+| Transformer self-attention | Each token row reads from visible token rows, including itself. | Each head projects the activations into Q and K and scores visible tokens by dot product. For each query, softmax over key positions gives the weights used to mix V. |
+| Standard FFN | Each token row combines channel features. | Tokens share the learned up- and down-projection matrices. The intermediate nonlinear activations depend on the input, so the same matrices can respond differently to different tokens. |
+| Our channel mixer | Within one token, each output channel reads from the 64 input channels in its group. | That group's activations generate channel queries and keys. For each output channel, softmax over input channels turns their pairwise scores into mixing weights for this pass. |
+
+**Activation-generated weights** are the mixing coefficients computed on each forward pass. The learned projections that generate them are the parameters stored in the checkpoint. Both the mixer and the FFN transform channels at each token position. Their function classes differ: each mixer output is a weighted average within its group, while an FFN's down-projection can combine nonlinear features with signed coefficients. The experiment measures how much predictive quality survives this substitution.
 
 **8× fewer matrix weights in the replacement module · 28.3% fewer parameters in the entire model.** After a 20M-token pilot and one complete pass over the training corpus, the dynamic model reached **5.65 perplexity**. The published TinyStories-28M checkpoint scored **4.89** on the same held-out tokens. The reference checkpoint has a different training history.
 
