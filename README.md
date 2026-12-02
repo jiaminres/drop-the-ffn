@@ -1,4 +1,4 @@
-# Drop the FFN · Transformers with Activation-Generated Channel Mixing
+# Drop the FFN · A Column Attention Transformer
 
 **A Transformer that builds a channel-mixing matrix for each token from its own activations.**
 
@@ -8,13 +8,13 @@
 
 ## From token rows to channel columns
 
-Picture the hidden state as a table with one row per token and one column per hidden channel.
+Picture the hidden state as a table with one row per token and one column per hidden channel. In this project, **row attention** means self-attention across token positions, and **column attention** means attention across channels within one token. We call the conventional row-attention-plus-FFN architecture the **Row Attention Transformer**. Our **Column Attention Transformer** retains row attention and replaces the FFN with column attention.
 
 | Operation | What gets mixed | Where the forward-pass weights come from |
 | --- | --- | --- |
-| Transformer self-attention | Each token row reads from visible token rows, including itself. | Each head projects the activations into Q and K and scores visible tokens by dot product. For each query, softmax over key positions gives the weights used to mix V. |
+| Row attention (Transformer self-attention) | Each token row reads from visible token rows, including itself. | Each head projects the activations into Q and K and scores visible tokens by dot product. For each query, softmax over key positions gives the weights used to mix V. |
 | Standard FFN | Each token row combines channel features. | Tokens share the learned up- and down-projection matrices. The intermediate nonlinear activations depend on the input, so the same matrices can respond differently to different tokens. |
-| Our channel mixer | Within one token, each output channel reads from the 64 input channels in its group. | That group's activations generate channel queries and keys. For each output channel, softmax over input channels turns their pairwise scores into mixing weights for this pass. |
+| Column attention (our channel mixer) | Within one token, each output channel reads from the 64 input channels in its group. | That group's activations generate channel queries and keys. For each output channel, softmax over input channels turns their pairwise scores into mixing weights for this pass. |
 
 **Activation-generated weights** are the mixing coefficients computed on each forward pass. The learned projections that generate them are the parameters stored in the checkpoint. Both the mixer and the FFN transform channels at each token position. Their function classes differ: each mixer output is a weighted average within its group, while an FFN's down-projection can combine nonlinear features with signed coefficients. The experiment measures how much predictive quality survives this substitution.
 
@@ -53,6 +53,21 @@ print(sum(p.numel() for p in mixer.parameters()))  # 262144
 | Validation NLL of the published checkpoint | **1.5869** | — |
 
 The original FFN uses `512 → 2048 → 512`. The replacement has two `64 × 2048` projections per layer. Its smaller parameter count comes with a compute cost: per token and layer, the major matrix products require about **3.18M multiply-accumulates** for this implementation versus **2.10M** for the original FFN, before softmax and other elementwise operations. Training also retains channel-mixing activations for backpropagation. The experiment measures a parameter–quality trade-off. Effects on large dense models and MoE experts remain open research questions.
+
+## How much of a dense Row Attention Transformer belongs to the FFN?
+
+Let `d` be both the hidden width and the total query projection width. Consider a dense decoder with a SwiGLU FFN of intermediate width `4d` and grouped-query attention (GQA). Assume equal per-head dimensions for Q, K and V, with **eight query heads sharing one key head and one value head** (for example, 32 query heads and 4 KV heads). [GQA paper](https://aclanthology.org/2023.emnlp-main.298/)
+
+| Main matrices in one layer | Weight shapes | Parameters |
+| --- | --- | ---: |
+| FFN up, gate and down projections | Two `d × 4d`, one `4d × d` | `12d²` |
+| Row attention Q and O projections | Two `d × d` | `2d²` |
+| Row attention K and V projections | Two `d × (d/8)` | `0.25d²` |
+| **Total per layer** | | **`14.25d²`** |
+
+The FFN therefore accounts for **84.21% of the main matrix weights in a layer** (`12 / 14.25 = 16/19`). If a configuration specifies only “8 KV groups,” the sharing ratio also depends on the number of query heads.
+
+The **whole-model share** depends on depth and vocabulary size. For 32 layers, `d = 4,096` and a vocabulary of 131,072, the FFNs contain 6.442B weights, row attention contains 1.208B, and each vocabulary matrix adds 0.537B. The FFN accounts for **78.69%** of the model's main weights with tied input and output embeddings, or **73.85%** with separate input and output weights. This example omits biases, normalization and other learned tables. The TinyStories baseline measured above uses a two-matrix FFN and ordinary multi-head attention.
 
 ## Reproduce the experiment
 
