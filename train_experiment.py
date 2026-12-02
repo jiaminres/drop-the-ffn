@@ -58,13 +58,13 @@ def build_model(args):
             args.model_dir, config=config, local_files_only=True
         )
     # Construct the same full model first: embeddings, norms, and attention weights
-    # are bit-identical at initialization across all three training runs.
+    # are bit-identical at initialization across the training variants.
     model = AutoModelForCausalLM.from_config(config)
     if args.variant == "original":
         return model
     for block in model.transformer.h:
-        if args.variant == "dynamic":
-            block.mlp = ChannelMixer()
+        if args.variant in ("dynamic", "dynamic_global54"):
+            block.mlp = ChannelMixer(global_keys=args.variant == "dynamic_global54")
         else:
             block.mlp.c_fc = nn.Linear(512, 256)
             block.mlp.c_proj = nn.Linear(256, 512)
@@ -76,7 +76,8 @@ def build_model(args):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--variant", choices=["original", "dynamic", "narrow", "pretrained"], required=True)
+    parser.add_argument("--variant", choices=["original", "dynamic", "dynamic_global54", "narrow", "pretrained"],
+                        required=True)
     parser.add_argument("--model-dir", type=Path, default=Path("assets/model"))
     parser.add_argument("--train-data", type=Path, default=Path("assets/processed/train.bin"))
     parser.add_argument("--val-data", type=Path, default=Path("assets/processed/valid.bin"))
@@ -211,6 +212,8 @@ def main():
                     torch_version=torch.__version__, device=str(device),
                     device_name=torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU",
                     dynamic_init_std=0.125 if args.variant == "dynamic" else None)
+    if args.variant == "dynamic_global54":
+        manifest.update(channel_qk_dim=54, groups_per_key=8, q_init_std=64**-0.5, k_init_std=512**-0.5)
     print(json.dumps(manifest), flush=True)
     if args.variant == "pretrained":
         if args.resume:

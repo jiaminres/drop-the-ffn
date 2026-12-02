@@ -24,12 +24,14 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.micro_batch <= 32:
         parser.error("The benchmark uses 32 sequences per update; choose a microbatch from 1 through 32.")
-    args.variant = "dynamic"
     os.environ["CHANNEL_MIXER_BACKEND"] = args.backend
     device = torch.device("cuda")
     ck = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     if ck["signature"].get("training_mode") != "story_from_scratch" or ck["signature"]["batch_sequences"] != 32:
         raise ValueError("Expected a story-packed training checkpoint with effective batch size 32")
+    args.variant = ck["signature"]["variant"]
+    if args.variant not in ("dynamic", "dynamic_global54"):
+        raise ValueError("Expected a supported column-attention checkpoint")
     progress = ck["progress"]
     model = build_model(args).to(device)
     model.load_state_dict(ck["model"], strict=True)

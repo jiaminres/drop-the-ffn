@@ -50,18 +50,21 @@ def main():
     dev = torch.device(a.device)
     bf16 = dev.type == "cuda"
     a.variant = "pretrained" if a.official else "dynamic"
-    model = build_model(a)
     info = dict(variant=a.variant, seq_len=512, micro_batch=a.micro_batch, bf16=bf16,
                 validation_sha256=hashlib.sha256(a.val_data.read_bytes()).hexdigest())
     if a.checkpoint:
         payload = torch.load(a.checkpoint, map_location="cpu", weights_only=True, mmap=True)
         conf = hashlib.sha256((a.model_dir / "config.json").read_bytes()).hexdigest()
-        if payload["signature"]["variant"] != "dynamic" or payload["signature"]["config_sha256"] != conf:
+        if payload["signature"]["variant"] not in ("dynamic", "dynamic_global54") or payload["signature"]["config_sha256"] != conf:
             raise ValueError("Unexpected checkpoint architecture or configuration")
+        a.variant = info["variant"] = payload["signature"]["variant"]
+        model = build_model(a)
         model.load_state_dict(payload["model"], strict=True)
         info.update(checkpoint=a.checkpoint.name, step=payload["progress"]["step"],
                     epochs_completed=payload["progress"].get("epochs_completed"))
         del payload
+    else:
+        model = build_model(a)
     data = StoryBlocks(a.val_data, 512, 1701)
     info.update(evaluate_packed(model.to(dev), data, dev, bf16, a.micro_batch))
     a.out.parent.mkdir(parents=True, exist_ok=True)

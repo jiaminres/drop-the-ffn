@@ -1,64 +1,69 @@
-# Drop the FFN · 列注意力 Transformer，用激活生成通道混合权重
+# 放弃静态 FFN · 列注意力 Transformer 让每个 token 生成自己的动态通道权重矩阵
 
-[English](README.md) · [第 157,000 步推理权重](https://github.com/jiaminres/drop-the-ffn/releases/tag/story10-step-157000) · [各轮验证数据](results/story_epochs.csv) · [故事续写样本](results/story_samples.md) · [独立 PyTorch 模块](channel_mixer.py)
+**每个 token 根据自身激活，现场生成八张通道混合矩阵。** 标准 FFN 学出固定的升维和降维投影，在每个位置使用同一套矩阵。本项目通过学到的投影，在每个位置重新计算通道混合系数。模型保留 GPT-Neo 的 token 注意力，用这个通道混合器替换全部八层 FFN。
 
-**自注意力能让一个 token 根据激活决定该读哪些 token。能否让一个通道也根据激活决定该读哪些通道，用它接替 FFN？** 这是 Drop the FFN 要检验的想法。
+[English](README.md) · [下载小模型和官方参考权重](https://github.com/jiaminres/drop-the-ffn/releases/tag/tinystories-pair-step-239250) · [故事续写样本](results/story_samples.md) · [PyTorch 模块](channel_mixer.py)
 
-**替代模块的矩阵权重为原始 FFN 的八分之一**，整模型从 5,199 万降到 3,729 万参数，减少 28.3%。从零训练的模型在**计划十轮中的第四轮**达到了 **1.5745 的验证损失**，同口径下，官方 TinyStories-28M 检查点为 **1.5232**。
+## 列注意力层对序列长度的计算复杂度是 O(n)
 
-| 检查点 | 本次训练累计预测目标数 | 验证损失（nats/token）↓ | 困惑度 ↓ |
+**序列长度翻倍，这个列注意力层的计算量也翻倍。** 新增一个 token，就新增八张同样大小的通道得分表。每个 token 的通道数、每组大小和投影宽度都固定，不随序列增长。
+
+设序列有 `n` 个 token，每个 token 分成 `g` 组，每组 `c` 个通道，查询和键的维度为 `r`。每层计算通道得分 `Q @ K.T` 需要 **`n × g × c² × r` 次乘加（MAC）**。54 维实验的实际设置为 `n × 8 × 64 × 64 × 54 = 1,769,472n` 次乘加。每个 token 在 softmax 前产生 **32,768 个分数**，即 512 个输出通道各给 64 个输入通道打分。softmax 再把这些分数转成混合权重。
+
+同样查询和键宽度的单个全局 token 注意力头，计算完整方形得分矩阵需要 `n²r` 次乘加。八个通道组的总打分量相当于这一头的 `32,768/n`。若因果内核实际只计算含对角线的下三角，这个比例为 `65,536/(n+1)`。若参照物有 `h` 个相同宽度的 token 头，则相应比例再除以 `h`。
+
+| 假设序列长度 | 通道打分量 / 单头全方阵 token 打分量 | 通道打分量 / 单头因果下三角打分量 |
+| ---: | ---: | ---: |
+| 100,000 | 32.77% | 65.54% |
+| 500,000 | 6.55% | 13.11% |
+| 1,000,000 | 3.28% | 6.55% |
+
+这些比例只覆盖得分矩阵的计算，投影、softmax 和对值加权求和还会产生额外开销。固定宽度的普通 FFN 也随 `n` 线性增长。主干仍交替使用全局因果 token 注意力和局部窗口 token 注意力。这里训练使用的上下文最长为 **512 个 token**，表中的长序列仅为算例。
+
+## 两组 TinyStories 实验
+
+| 每层替换模块 | 小模型 · `dynamic` | 共享键模型 · `dynamic_global54` | 官方 TinyStories-28M |
 | --- | ---: | ---: | ---: |
-| 列注意力，第 1 轮 | 463,833,311 | 1.6888 | 5.4131 |
-| 列注意力，第 2 轮 | 927,666,622 | 1.6256 | 5.0815 |
-| 列注意力，第 3 轮 | 1,391,499,933 | 1.5966 | 4.9361 |
-| **列注意力，第 4 轮** | **1,855,333,244** | **1.5745** | **4.8284** |
-| 公开推理权重，第 157,000 步（第 5 轮进行中） | 2,024,938,257 | 1.5730 | 4.8212 |
-| 官方 TinyStories-28M | 单独预训练 | 1.5232 | 4.5869 |
+| 每组 Q 的输入 | 本组的 64 个通道 | 本组的 64 个通道 | — |
+| K 的输入 | 本组的 64 个通道 | 同一 token 的全部 512 个通道，生成的 K 供 8 组共用 | — |
+| 查询和键的维度 | 32 | 54 | — |
+| 每层 FFN 或替代模块的矩阵权重 | 262,144 | 1,990,656 | 2,097,152 |
+| 整模型参数，含嵌入 | 37,287,424 | 51,115,520 | 51,987,968 |
 
-各行均使用相同的 1,401 篇留出故事，按故事打包至最多 512 个 token，以 BF16、验证微批量 4 评估全部 **262,143 个下一词元预测目标**。两项指标越低越好。官方检查点的训练历史不同，在这里用作质量参照。第四轮结束于第 143,852 步。可下载的权重来自第五轮进行中的第 157,000 步。[各轮验证数据](results/story_epochs.csv) · [轮内验证记录](results/story_validation_steps.csv) · [通道模块消融结果](results/channel_ablation.json)
+小模型已在**第 239,250 步暂停**，累计训练 3,085,709,821 个预测目标，完成六个整轮和第七轮的 65.26%。替代模块的矩阵权重是原 FFN 的八分之一。第二组实验从零训练，共享键模块的矩阵权重为原 FFN 的 94.92%。本次发布提供暂停的小模型和官方参考模型，共享键模型权重推迟发布。
+
+| 检查点 | 小模型 NLL / 困惑度 | 共享键模型 NLL / 困惑度 |
+| --- | ---: | ---: |
+| 第 1 轮结束 · 第 35,963 步 | 1.6888 / 5.4131 | **1.6185 / 5.0453** |
+| 第 6 轮结束 · 第 215,778 步 | 1.5579 / 4.7488 | — |
+| **公开权重，第 239,250 步** · 第 7 轮内 | **1.5480 / 4.7022** | — |
+| 第 7 轮结束 | — | — |
+
+两组在第一轮都训练了 463,833,311 个预测目标，共享键模型的损失比小模型**低 0.0704 nats/token**。两种配置在键的输入范围、Q/K 维度和参数预算上均有差异。
+
+公开的 TinyStories-28M 参考权重得分为 **NLL 1.5232 / 困惑度 4.5869**。上述分数均用相同的 1,401 篇留出故事，按最长 512 个 token 打包，以 BF16、eager、微批量 4 评估全部 262,143 个下一词元预测目标。两个指标均为越低越好。表中横线表示本次快照尚待测量的结果。官方检查点的训练历史不同。[小模型各轮分数](results/story_epochs.csv) · [共享键模型各轮分数](results/global54_story_epochs.csv) · [小模型轮内验证记录](results/story_validation_steps.csv) · [通道模块消融结果](results/channel_ablation.json)
 
 ## 从 token 行到通道列
 
-把隐藏状态写成一张表，每一行是一个 token，每一列是一个隐藏通道。本项目把 token 位置之间的自注意力称为**行注意力（Row Attention）**，把同一 token 内通道之间的注意力称为**列注意力（Column Attention）**。传统的“行注意力 + FFN”架构在本文称为**行注意力 Transformer**；本项目的**列注意力 Transformer** 保留行注意力，用列注意力替代 FFN。
+把隐藏状态写成一张表，一行是一个 token，一列是一个通道。**行注意力**从可见的 token 位置读取值。这里的**列注意力**只在同一 token 内的 64 个通道之间混合值。FFN 和通道混合器都逐位置工作。FFN 可以用有正有负的系数组合非线性特征；通道混合器的每个输出则是本组原始标量值的加权平均。
 
-| 操作 | 组合什么 | 本次前向传播的权重从哪里来 |
-| --- | --- | --- |
-| 行注意力（Transformer 自注意力） | 一个 token 行读取可见的其他行及自身 | 每个注意力头用当前激活生成 Q、K，以点积给可见 token 打分。对每个查询沿键的位置做 softmax，得到这次混合 V 的权重。 |
-| 标准 FFN | 在每个 token 行内组合通道列 | 所有 token 共用训练学到的升维和降维矩阵。中间的非线性激活随输入而变，所以同一对矩阵也能对不同 token 产生不同响应。 |
-| 列注意力（本项目的通道混合器） | 在同一个 token 内，让每个输出通道读取同组的 64 个输入通道 | 由这个 token 的组内激活生成通道 Q、K，给每对通道打分。对每个输出通道沿输入通道做 softmax，得到这一次专属的混合权重。 |
+将一个 token 的隐藏向量 `x` 分成八个 64 维的组 `x_j`。小模型用两张各组共用的 `64 → 64 × 32` 投影，从每组分别生成自己的 Q 和 K。共享键模型每组通过 `64 → 64 × 54` 投影生成自己的 Q，再通过另一张 `512 → 64 × 54` 投影，从整个 token 生成一套 K。八组各用自己的 Q 与这套 K 打分。两种设计所混合的值都来自本组。
 
-这里说的**“用激活创造权重”**，指每次前向传播都算出新的混合系数；训练和保存的是生成这些系数的投影参数。通道混合器与 FFN 都承担逐 token 变换通道的职责。两者的函数形式有差异：这个混合器的每个输出是组内输入的加权平均，而普通 FFN 的降维矩阵可以用正、负系数组合非线性特征。实验检验的是这种替换能保留多少预测能力。
-
-## 一张通道得分表是怎么来的
-
-取一个 token 的 512 维隐藏向量，拆成 8 组，每组 64 个通道。对每个组向量 `x`：
-
-1. 两张可学习的投影矩阵分别生成 Q 和 K，每个形状都是 `64 × 32`。
-2. 计算 `A = softmax(Q @ K.T / sqrt(32), dim=-1)`，得到一张 **64 × 64** 的混合权重表。第 i 行给出这个组内第 i 个输出通道要从各输入通道读取的份额。
-3. 计算 `y = A @ x`，再把 8 组输出拼回 512 维。每个输出通道都是同组输入值的加权平均。
-
-**投影矩阵经过训练并保存；混合权重 A 随当前激活生成。** 每层有自己的一对投影，同一层的各 token、各组复用这对投影。原有的 token 注意力负责位置之间的信息交换，GPT-Neo 的残差连接与归一化继续参与计算。
+每组计算 `A_j = softmax(Q_j @ K.T / sqrt(r), dim=-1)` 和 `y_j = A_j @ x_j`，再将八组输出拼接。每层训练自己的一套投影，将投影参数存进检查点。混合矩阵则为每个 token 重新计算。
 
 ```python
 import torch
 from channel_mixer import ChannelMixer
 
-mixer = ChannelMixer()
-hidden = torch.randn(2, 32, 512)    # 批量、序列长度、隐藏维度
-mixed = mixer(hidden)              # 输出与输入形状一致
-print(sum(p.numel() for p in mixer.parameters()))  # 262144
+hidden = torch.randn(2, 32, 512)
+small = ChannelMixer()
+shared_key = ChannelMixer(global_keys=True)
+print(small(hidden).shape, shared_key(hidden).shape)  # 两者都是 [2, 32, 512]
 ```
 
-## 小了多少，付出了什么代价
+**每层每个 token 的主要矩阵计算量。** 将 Q/K 投影、通道打分及对值加权求和都计入，小模型需要 3,178,496 次乘加，共享键模型需要 5,341,184 次，原始 `512 → 2048 → 512` FFN 需要 2,097,152 次。这里略去 softmax、FFN 激活函数等逐元素运算。
 
-| 比较项 | 官方 TinyStories-28M | 动态通道模型 |
-| --- | ---: | ---: |
-| 每层 FFN 或替代模块的主要矩阵权重 | 2,097,152 | **262,144** |
-| 整模型总参数，含嵌入 | 51,987,968 | **37,287,424** |
-
-原始 FFN 通过 `512 → 2048 → 512` 处理每个 token，动态模块每层只存两张 `64 × 2048` 的投影矩阵。生成和使用通道得分表也有代价：按主要矩阵运算估算，每层每个 token 约需 **318 万次乘加**，原 FFN 约为 **210 万次**，其中均略去激活函数等逐元素运算。反向传播还会占用保存中间激活的显存。这里实测的是小模型的参数与验证效果；大型稠密模型和 MoE 专家的效果仍有待实验。
-
-我们在第 138,250 步的同一检查点上做了三项推理时对照，均以微批量 1 评估全部 262,143 个留出目标。使用训练得到的动态混合矩阵时，NLL 为 **1.5790**。将其替换为从 128 个训练块估计的各组固定平均矩阵后，NLL 升至 **8.2931**。将全部八层混合器的输出置零后，NLL 为 **7.1277**。这组结果衡量已训练权重对推理时修改的敏感程度。[消融结果](results/channel_ablation.json) · [评估脚本](evaluate_channel_ablation.py)
+我们在小模型第 138,250 步的同一检查点上做了三项推理时对照，均以微批量 1 评估全部 262,143 个留出目标。使用训练得到的动态混合矩阵时，NLL 为 **1.5790**。将其替换为从 128 个训练块估计的各组固定平均矩阵后，NLL 升至 **8.2931**。将全部八层混合器的输出置零后，NLL 为 **7.1277**。这组结果衡量已训练权重对推理时修改的敏感程度。[消融结果](results/channel_ablation.json) · [评估脚本](evaluate_channel_ablation.py)
 
 ## 稠密行注意力 Transformer 中，FFN 占多少权重？
 
@@ -93,15 +98,29 @@ Qwen3.6-27B 的 64 个语言层按“3 层 Gated DeltaNet 线性注意力 + 1 �
 
 ### GPU 融合算子
 
-在支持 BF16 的 NVIDIA GPU 上，Triton 算子把通道打分、softmax 和对标量 V 的加权求和放到同一个内核中。每个程序处理一组 64 个通道，得分保留在片上，前向额外为每行保存一个 FP32 归一化值，反向据此重算概率。原有 Q、K 投影矩阵及其检查点格式均可直接使用。[FlashAttention 论文](https://arxiv.org/abs/2205.14135)
+在支持 BF16 的 NVIDIA GPU 上，Triton 算子把通道打分、softmax 和对标量 V 的加权求和放到同一个内核中。每个前向程序处理一组 64 个通道。54 维版的一个反向程序用 FP32 累加八组对共享键的梯度。得分保留在片上，前向额外为每行保存一个 FP32 归一化值，反向据此重算概率。原有 Q、K 投影矩阵及其检查点格式均可直接使用。[FlashAttention 论文](https://arxiv.org/abs/2205.14135)
 
-在 RTX 5090 上，每批输入 16 条、每条 512 token 时，从 eager 换到 Triton，单层前向新增显存峰值从 3,088.5 降至 552.5 MiB，反向从 4,648.5 降至 1,080.5 MiB。八层整模型用 AdamW 训练，微批量 16 时峰值从 25.17 降至 13.36 GiB，换到微批量 32 后峰值为 25.91 GiB。各组实验每次优化器更新均使用 32 条序列。[算子与整模型实测数据](results/operator_benchmarks.json) · [完整训练步测试脚本](benchmark_story_step.py)
+小模型在 RTX 5090 上，每批输入 16 条、每条 512 token 时，从 eager 换到 Triton，单层前向新增显存峰值从 3,088.5 降至 552.5 MiB，反向从 4,648.5 降至 1,080.5 MiB。八层整模型用 AdamW 训练，微批量 16 时峰值从 25.17 降至 13.36 GiB，换到微批量 32 后峰值为 25.91 GiB。各组实验每次优化器更新均使用 32 条序列。[算子与整模型实测数据](results/operator_benchmarks.json) · [完整训练步测试脚本](benchmark_story_step.py)
 
-环境变量 `CHANNEL_MIXER_BACKEND` 可选 `triton`（显式使用专用算子）、`eager`（原公式）和 `sdpa`（将标量 V 补零至宽度 8 的 cuDNN 版本）。默认 `auto` 在支持的 CUDA BF16 输入上使用 Triton，其余情况走原公式。Triton 反向支持一阶梯度，实测环境为 PyTorch 2.11.0+cu130 和 triton-windows 3.7.0.post26。在空闲 CUDA 设备上运行 `python benchmark_channel_mixer.py --batch 16` 可复核数值误差和峰值显存。整轮训练入口沿用原公式计算验证指标，便于与历史成绩比较。
+环境变量 `CHANNEL_MIXER_BACKEND` 可选 `triton`（显式使用专用算子）、`eager`（原公式）和 `sdpa`（小模型可选，将标量 V 补零至宽度 8 的 cuDNN 版本）。默认 `auto` 在支持的 CUDA BF16 输入上使用 Triton，其余情况走原公式。Triton 反向支持一阶梯度，实测环境为 PyTorch 2.11.0+cu130 和 triton-windows 3.7.0.post26。在空闲 CUDA 设备上运行 `python benchmark_channel_mixer.py --batch 16` 可复核数值误差和峰值显存。整轮训练入口沿用原公式计算验证指标，便于与历史成绩比较。
 
-### 从零训练按故事打包的模型
+### 用发布的两套权重生成故事
 
-请在仓库根目录、Python 3.12 虚拟环境中运行以下命令。本实验使用支持 BF16 的 RTX 5090 和 CUDA 13.0 版 PyTorch。在 Windows 上使用可选的融合算子时，安装 PyTorch 后执行 `python -m pip install triton-windows==3.7.0.post26`。
+将 `drop-the-ffn-small-step-239250.pt` 和 `TinyStories-28M-official.zip` 下载到仓库根目录。前者为小模型的推理专用权重。压缩包内含来自 `roneneldan/TinyStories-28M` 的七个原始文件（包括官方权重和分词器），另附来源记录。下面的命令适用于 Python 3.12，可用同一条提示在 CPU 上运行两个模型。[下载两套权重](https://github.com/jiaminres/drop-the-ffn/releases/tag/tinystories-pair-step-239250)
+
+```shell
+python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r requirements.txt
+python -m zipfile -e TinyStories-28M-official.zip assets/model
+python generate_story.py --checkpoint drop-the-ffn-small-step-239250.pt --prompt "Once upon a time," --max-new-tokens 160 --out runs/story_samples/small.json
+python generate_story.py --official --prompt "Once upon a time," --max-new-tokens 160 --out runs/story_samples/official.json
+```
+
+重复传入 `--prompt` 可生成多篇故事。输出的 JSON 包含完整提示、续写、生成的 token ID 和停止原因。若要使用自己训练的共享键模型，可把该模型的本地 `checkpoint.pt` 或 `best.pt` 传给 `--checkpoint`，加载器会从文件中识别模型版本。
+
+### 从零训练任一配置
+
+实验使用支持 BF16 的 NVIDIA GPU 和 Python 3.12。在仓库根目录的虚拟环境中安装实验所用 CUDA 版 PyTorch，然后准备语料和基线。在 Windows 上需要融合算子时，安装 PyTorch 后可执行 `python -m pip install triton-windows==3.7.0.post26`。
 
 ```shell
 python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu130
@@ -110,30 +129,20 @@ python download_assets.py
 python prepare_data.py
 python prepare_data.py --train-tokens 0 --output-dir assets/processed_full
 python story_validation.py --official --device cuda --micro-batch 4 --out runs/story_reference/official.json
-python train_full_epochs.py --story-from-scratch --story-only-validation --max-epochs 10 --micro-batch 16 --out runs/dynamic_story10
 ```
 
-训练入口读取完整训练流 `assets/processed_full/train.bin`、固定验证流 `assets/processed/valid.bin`、官方按故事打包的基线分数 `runs/story_reference/official.json`，以及 `assets/model` 下的本地配置。每轮覆盖 2,119,489 篇故事中的全部 **463,833,311 个下一词元预测目标**。打包器将相邻短故事装进最多 512 个 token 的块，切分长故事，并在计算损失时屏蔽填充位置。[打包代码](story_packing.py)
-
-动态模型从随机权重（种子 42）和全新的 AdamW 状态起步。学习率在 500 次更新内升至 0.0003，之后保持恒定，计划训练十轮。每次更新使用 32 条序列，可按显存大小调整 `--micro-batch`。记录中的训练在第 79,250 步从微批量 16 切换到微批量 32 的融合算子。按故事打包的评测从第一轮起即在每轮末执行，第 97,000 步起成为唯一的验证方式。上面的命令从第零步即采用这一方式。中断后在训练命令末加 `--resume` 即可从最近断点继续。训练器按轮末故事验证损失选出 `runs/dynamic_story10/best.pt`。
-
-首次下载完成后，数据预处理、评分、训练和生成均可离线执行。`python download_assets.py --verify-only` 会核对 9 个本地源文件。需要 HTTP 分片续传时可用 `python download_assets.py --direct`，本机测试过的镜像直连命令为 `python download_assets.py --endpoint https://hf-mirror.com --no-proxy`。
-
-### 生成故事续写
-
-训练仍在进行，可以先下载第 157,000 步导出的推理专用权重 `drop-the-ffn-step-157000.pt`，放在仓库根目录。只用 CPU 时，先执行 `python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu`，再执行 `python -m pip install -r requirements.txt`。下载配置和分词器这两个小文件后即可生成故事。[下载第 157,000 步推理权重](https://github.com/jiaminres/drop-the-ffn/releases/tag/story10-step-157000)
+按要训练的模型选择对应命令。共享键模型保留十轮训练配置，跑完第七个整轮后暂停。在原命令末尾添加 `--resume` 可从最近训练断点恢复。如要继续训练到第七轮之后，恢复时去掉 `--pause-after-epoch 7`。
 
 ```shell
-hf download roneneldan/TinyStories-28M config.json tokenizer.json --revision 52dabea9997faf578489d619249616926e54ed18 --local-dir assets/model
-python generate_story.py --checkpoint drop-the-ffn-step-157000.pt --prompt "Once upon a time," --max-new-tokens 160 --out runs/story_samples/released.json
+python train_full_epochs.py --variant dynamic --story-from-scratch --story-only-validation --max-epochs 10 --micro-batch 16 --out runs/dynamic_story10
+python train_full_epochs.py --variant dynamic_global54 --story-from-scratch --story-only-validation --max-epochs 10 --pause-after-epoch 7 --micro-batch 32 --out runs/dynamic_global54_story10
 ```
 
-如已备齐全部资料，下面两条命令可评测自己训练的模型并生成官方权重的对照续写。所有示例均使用相同分词器和贪心解码。重复传入 `--prompt` 即可生成多篇故事。输出的 JSON 包含完整提示、续写、生成的 token ID 和停止原因。
+训练器读取 `assets/processed_full/train.bin`、`assets/processed/valid.bin`、`runs/story_reference/official.json` 中的官方分数及本地模型配置。每轮覆盖 2,119,489 篇故事的全部 **463,833,311 个下一词元预测目标**。打包器将短故事合并，将长故事切分，最长 512 个 token。损失计算忽略填充标签。[打包代码](story_packing.py)
 
-```shell
-python generate_story.py --checkpoint runs/dynamic_story10/best.pt --prompt "Once upon a time," --max-new-tokens 160 --out runs/story_samples/dynamic.json
-python generate_story.py --official --prompt "Once upon a time," --max-new-tokens 160 --out runs/story_samples/official.json
-```
+两组都从随机权重（种子 42）和全新的 AdamW 状态开始，学习率在 500 次更新内升至 0.0003，随后保持恒定。每次优化器更新使用 32 条序列。小模型在第 79,250 步从微批量 16 切换到融合算子的微批量 32，从第一轮起就有轮末故事验证分数，第 97,000 步开始只做故事打包的轮内验证。以上命令从零步起即采用单一故事验证。训练器在各自运行目录中将轮末 NLL 最低的模型保存为 `best.pt`，可恢复的最新训练状态保存为 `checkpoint.pt`。
+
+源文件下载后，预处理、评分、训练和生成均可离线运行。`python download_assets.py --verify-only` 会核对九个本地源文件。`python download_assets.py --direct` 支持 HTTP 分片续传；本机验证过的镜像直连命令为 `python download_assets.py --endpoint https://hf-mirror.com --no-proxy`。
 
 ### 早期的 2,000 万 token 试跑
 
@@ -145,4 +154,4 @@ python generate_story.py --official --prompt "Once upon a time," --max-new-token
 
 ## 研究来源与许可
 
-实验使用 Ronen Eldan 和 Yuanzhi Li 发布的 TinyStories 语料及 GPT-Neo 官方参考模型。仓库代码使用 [Apache-2.0 许可证](LICENSE)，语料和官方模型由上游提供。[TinyStories 论文](https://arxiv.org/abs/2305.07759) · [原始语料](https://huggingface.co/datasets/roneneldan/TinyStories) · [官方 28M 权重](https://huggingface.co/roneneldan/TinyStories-28M)
+实验使用 Ronen Eldan 和 Yuanzhi Li 发布的 TinyStories 语料及 GPT-Neo 官方参考模型。训练语料来自上游数据集。本次配对发布附上了官方原始模型文件及来源记录。仓库代码使用 [Apache-2.0 许可证](LICENSE)。[TinyStories 论文](https://arxiv.org/abs/2305.07759) · [原始语料](https://huggingface.co/datasets/roneneldan/TinyStories) · [官方 28M 权重](https://huggingface.co/roneneldan/TinyStories-28M)

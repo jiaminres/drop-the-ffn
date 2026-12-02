@@ -34,14 +34,15 @@ def parse_args():
 
 
 def load_model(args):
-    model = build_model(args)
     config_hash = hashlib.sha256((args.model_dir / "config.json").read_bytes()).hexdigest()
     info = {"variant": args.variant, "config_sha256": config_hash}
     if args.checkpoint:
         snapshot = torch.load(args.checkpoint, weights_only=True, map_location="cpu")
         signature = snapshot["signature"]
-        if signature["variant"] != "dynamic" or signature["config_sha256"] != config_hash:
+        if signature["variant"] not in ("dynamic", "dynamic_global54") or signature["config_sha256"] != config_hash:
             raise ValueError("Checkpoint is incompatible with the dynamic model configuration")
+        args.variant = info["variant"] = signature["variant"]
+        model = build_model(args)
         progress = snapshot["progress"]
         epoch = progress.get("epochs_completed")
         next_block = progress.get("next_block")
@@ -54,6 +55,8 @@ def load_model(args):
         info.update(checkpoint=args.checkpoint.name, step=progress["step"], epochs_completed=epoch,
                     next_block=next_block, pilot_tokens=pilot_tokens, full_corpus_tokens=full_tokens,
                     cumulative_train_tokens=pilot_tokens + full_tokens)
+    else:
+        model = build_model(args)
     return model.to(args.device).eval(), info
 
 

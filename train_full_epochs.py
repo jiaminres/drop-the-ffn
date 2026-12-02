@@ -25,6 +25,8 @@ def parse_args():
     p.add_argument("--out", type=Path, help="Run directory (default depends on training mode)")
     p.add_argument("--story-from-scratch", action="store_true",
                    help="Initialize new weights and train on story-packed blocks for a fixed number of epochs")
+    p.add_argument("--variant", choices=("dynamic", "dynamic_global54"), default="dynamic",
+                   help="Select shared local 32-wide keys or token-global 54-wide keys")
     p.add_argument("--story-only-validation", action="store_true",
                    help="Score all held-out story targets at each validation and select the best epoch by story NLL")
     p.add_argument("--story-reference", type=Path,
@@ -58,8 +60,10 @@ def parse_args():
         p.error("--story-only-validation requires --story-from-scratch")
     if a.story_from_scratch and a.pilot is not None:
         p.error("--story-from-scratch starts with fresh weights and cannot take --pilot")
+    if a.variant == "dynamic_global54" and not a.story_from_scratch:
+        p.error("The global-key experiment starts from scratch; use --story-from-scratch")
     if a.out is None:
-        a.out = Path("runs/dynamic_story10" if a.story_from_scratch else "runs/dynamic_full")
+        a.out = Path("runs") / (f"{a.variant}_story10" if a.story_from_scratch else "dynamic_full")
     if a.max_epochs is None:
         a.max_epochs = 10 if a.story_from_scratch else 20
     if not a.story_from_scratch and a.pilot is None:
@@ -72,7 +76,6 @@ def parse_args():
     if (a.seq_len > 2048 or a.seed < 0 or a.warmup_steps < 0 or not math.isfinite(a.min_delta)
             or a.min_delta < 0 or not math.isfinite(a.lr) or a.lr <= 0):
         p.error("Invalid context length, seed, warmup, improvement threshold or learning rate")
-    a.variant = "dynamic"
     return a
 
 
@@ -253,6 +256,9 @@ def run(a):
         signature.update(training_mode="story_from_scratch", initialization_seed=a.seed,
                          packing_version=1, story_validation_version=1,
                          lr_schedule="linear_warmup_then_constant", stop_policy="fixed_epochs")
+        if a.variant == "dynamic_global54":
+            signature.update(qk_width=54, local_group_width=64, key_input_width=512,
+                             key_vectors_per_token=64, query_groups_per_key_set=8)
     else:
         signature.update(pilot=file_info(a.pilot), patience=a.patience, min_delta=a.min_delta)
     latest = a.out / "checkpoint.pt"
