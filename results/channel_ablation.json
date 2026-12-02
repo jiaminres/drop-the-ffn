@@ -1,0 +1,37 @@
+{
+  "experiment": "Inference-time interventions across all eight channel mixers of one fixed checkpoint. No retraining.",
+  "validation": "All 262143 next-token targets of the story-packed validation prefix.",
+  "conditions": {
+    "dynamic": "Learned input-dependent matrix, eager implementation.",
+    "static_train_mean": "Each layer and channel group uses its own fixed row-stochastic mean matrix from 128 training blocks.",
+    "bypass": "Set each mixer residual update to zero, preserving the residual stream."
+  },
+  "step": 138250,
+  "tokens": 1783015622,
+  "variant": "dynamic",
+  "layers": 8,
+  "seed": 49371,
+  "calibration_train_blocks": 128,
+  "calibration_train_targets": 51061,
+  "validation_sha256": "91d2d45e1c1f747b2f4ff91d685bf923a909826a34f868fe7e91ce4a8310761b",
+  "eval_micro_batch": 1,
+  "bf16": true,
+  "channel_backend": "eager",
+  "scores": {
+    "dynamic": {
+      "story_val_nll": 1.5789808199093103,
+      "story_val_ppl": 4.850010257566452,
+      "story_eval_targets": 262143
+    },
+    "static_train_mean": {
+      "story_val_nll": 8.293080513326249,
+      "story_val_ppl": 3996.12537070364,
+      "story_eval_targets": 262143
+    },
+    "bypass": {
+      "story_val_nll": 7.127664585052189,
+      "story_val_ppl": 1245.9637241162452,
+      "story_eval_targets": 262143
+    }
+  }
+}

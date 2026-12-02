@@ -2,9 +2,22 @@
 
 **A Transformer that builds a channel-mixing matrix for each token from its own activations.**
 
-[简体中文](README.zh-CN.md) · [PyTorch module](channel_mixer.py) · [Validation measurements](results/validation.csv)
+[简体中文](README.zh-CN.md) · [Step 157,000 inference weights](https://github.com/jiaminres/drop-the-ffn/releases/tag/story10-step-157000) · [Epoch measurements](results/story_epochs.csv) · [Generated stories](results/story_samples.md) · [PyTorch module](channel_mixer.py)
 
 **Self-attention lets a token use its activations to decide which tokens to read. Can a channel use the same scoring idea to decide which channels to read and take over the FFN's job?** Drop the FFN tests that question on TinyStories.
+
+**The replacement uses one eighth of the original FFN's matrix weights.** Total model size falls from 51.99M to 37.29M parameters (−28.3%). At **epoch 4 of a planned 10**, the model trained from scratch reached **1.5745 validation NLL**, compared with **1.5232** for the published TinyStories-28M checkpoint.
+
+| Checkpoint | Next-token targets seen in this run | Validation NLL (nats/token) ↓ | Perplexity ↓ |
+| --- | ---: | ---: | ---: |
+| Column attention, epoch 1 | 463,833,311 | 1.6888 | 5.4131 |
+| Column attention, epoch 2 | 927,666,622 | 1.6256 | 5.0815 |
+| Column attention, epoch 3 | 1,391,499,933 | 1.5966 | 4.9361 |
+| **Column attention, epoch 4** | **1,855,333,244** | **1.5745** | **4.8284** |
+| Released weights, step 157,000 (during epoch 5) | 2,024,938,257 | 1.5730 | 4.8212 |
+| Official TinyStories-28M | Pretrained separately | 1.5232 | 4.5869 |
+
+All rows score the same **262,143 next-token targets** from 1,401 held-out stories, packed to a maximum context of 512 and evaluated in BF16 with microbatch 4. Lower scores are better. The official checkpoint provides a quality reference with a different training history. The epoch-four row is step 143,852. The downloadable weights are from step 157,000 during epoch five. [Epoch data](results/story_epochs.csv) · [Interim validation](results/story_validation_steps.csv) · [Channel ablation](results/channel_ablation.json)
 
 ## From token rows to channel columns
 
@@ -17,10 +30,6 @@ Picture the hidden state as a table with one row per token and one column per hi
 | Column attention (our channel mixer) | Within one token, each output channel reads from the 64 input channels in its group. | That group's activations generate channel queries and keys. For each output channel, softmax over input channels turns their pairwise scores into mixing weights for this pass. |
 
 **Activation-generated weights** are the mixing coefficients computed on each forward pass. The learned projections that generate them are the parameters stored in the checkpoint. Both the mixer and the FFN transform channels at each token position. Their function classes differ: each mixer output is a weighted average within its group, while an FFN's down-projection can combine nonlinear features with signed coefficients. The experiment measures how much predictive quality survives this substitution.
-
-**8× fewer matrix weights in the replacement module · 28.3% fewer parameters in the entire model.** After a 20M-token pilot and one complete pass over the training corpus, the dynamic model reached **5.65 perplexity**. The published TinyStories-28M checkpoint scored **4.89** on the same held-out tokens. The reference checkpoint has a different training history.
-
-![Validation loss as more training tokens are processed, with the official checkpoint as a reference](results/validation.svg)
 
 ## How activations generate the weights
 
@@ -48,11 +57,10 @@ print(sum(p.numel() for p in mixer.parameters()))  # 262144
 | --- | ---: | ---: |
 | Main matrix weights per FFN or replacement | 2,097,152 | **262,144** |
 | Total trainable parameters, including embeddings | 51,987,968 | **37,287,424** |
-| Validation NLL after the 20M-token pilot | — | 3.2557 |
-| Validation NLL after pilot + 1 full epoch | — | **1.7319** |
-| Validation NLL of the published checkpoint | **1.5869** | — |
 
 The original FFN uses `512 → 2048 → 512`. The replacement has two `64 × 2048` projections per layer. Its smaller parameter count comes with a compute cost: per token and layer, the major matrix products require about **3.18M multiply-accumulates** for this implementation versus **2.10M** for the original FFN, before softmax and other elementwise operations. Training also retains channel-mixing activations for backpropagation. The experiment measures a parameter–quality trade-off. Effects on large dense models and MoE experts remain open research questions.
+
+At step 138,250, we evaluated three interventions on the same checkpoint using all 262,143 held-out targets and microbatch 1. The learned input-dependent mixer scored **1.5790 NLL**. Replacing it with per-group mean matrices estimated from 128 training blocks raised NLL to **8.2931**. Zeroing all eight mixer outputs raised it to **7.1277**. These interventions measure how the trained weights respond to an inference-time change. [Ablation results](results/channel_ablation.json) · [Evaluation script](evaluate_channel_ablation.py)
 
 ## How much of a dense Row Attention Transformer belongs to the FFN?
 
@@ -71,7 +79,7 @@ The **whole-model share** depends on depth and vocabulary size. For 32 layers, `
 
 ### Worked example — the dense Qwen3.6-27B hybrid
 
-Qwen3.6-27B repeats three Gated DeltaNet linear-attention layers and one gated full-attention layer 16 times. All 64 language layers have the same SwiGLU FFN with `3 × 5,120 × 17,408 = 267,386,880` weights per layer. The intermediate width is `3.4d`. Full attention uses 24 query heads and 4 KV heads of dimension 256 (six queries per KV head); its query projection also produces an output gate. The linear-attention count includes its gates, convolution and state-update parameters. [Official architecture](https://huggingface.co/Qwen/Qwen3.6-27B#model-overview) · [Pinned configuration](https://huggingface.co/Qwen/Qwen3.6-27B/blob/1cda14dd71a3f47115850eb790f416f165da1cb5/config.json)
+Qwen3.6-27B repeats three Gated DeltaNet linear-attention layers and one gated full-attention layer 16 times. All 64 language layers have the same SwiGLU FFN with `3 × 5,120 × 17,408 = 267,386,880` weights per layer. The intermediate width is `3.4d`. Full attention uses 24 query heads and 4 KV heads of dimension 256 (six queries per KV head). Its joint query/gate projection has weight shape `[12,288, 5,120]`: each of the 24 heads gets 256 query components and 256 output-gate components. The linear-attention count includes its gates, convolution and state-update parameters. [Official architecture](https://huggingface.co/Qwen/Qwen3.6-27B#model-overview) · [Pinned configuration](https://huggingface.co/Qwen/Qwen3.6-27B/blob/1cda14dd71a3f47115850eb790f416f165da1cb5/config.json)
 
 | Scope | All parameters in scope | Share from the language backbone FFNs |
 | --- | ---: | ---: |
@@ -85,26 +93,57 @@ Counts use the tensor shapes from all 15 official safetensors shard headers. The
 
 ## Reproduce the experiment
 
-Use Python 3.12 and a BF16-capable NVIDIA GPU for the reported training path. We ran on one RTX 5090 with PyTorch 2.11.0+cu130. In a fresh virtual environment, install the GPU build of PyTorch compatible with your driver. The commands below use the CUDA 13.0 build from the experiment:
+### GPU implementation
+
+The mixer can fuse channel scoring, softmax and the scalar-value reduction. On supported NVIDIA GPUs with Triton and BF16, one program owns a 64-channel group. It keeps scores on chip, saves one FP32 normalization value per row and reconstructs probabilities in backward. Both learned projection matrices and their checkpoint keys are shared with the eager implementation. This fixed-size specialization was informed by [FlashAttention](https://arxiv.org/abs/2205.14135).
+
+On one RTX 5090, replacing eager with Triton at 16 sequences of 512 tokens reduced a single mixer's incremental allocated peak from 3,088.5 to 552.5 MiB during forward and from 4,648.5 to 1,080.5 MiB during backward. An eight-layer training update with AdamW measured 25.17 → 13.36 GiB at microbatch 16, or 25.91 GiB at fused microbatch 32. Both configurations used 32 sequences per optimizer update. [Benchmark measurements](results/operator_benchmarks.json) · [Full-update benchmark](benchmark_story_step.py)
+
+Set `CHANNEL_MIXER_BACKEND` to `triton` to require the specialized kernel, `eager` for the original formula, or `sdpa` for the native cuDNN alternative that zero-pads scalar values to width 8. The default `auto` uses Triton for supported BF16 CUDA inputs and the eager path otherwise. The Triton backward supports first derivatives. We tested with PyTorch 2.11.0+cu130 and triton-windows 3.7.0.post26. Run `python benchmark_channel_mixer.py --batch 16` on an idle CUDA device to compare numerical results and memory peaks. The full-epoch trainer scores validation with the eager implementation for continuity across runs.
+
+### Train the story-packed model from scratch
+
+Run the commands from the repository root in a Python 3.12 virtual environment. The experiment used a BF16-capable RTX 5090 and the CUDA 13.0 build of PyTorch. For the optional fused backend on Windows, install `python -m pip install triton-windows==3.7.0.post26` after installing PyTorch.
 
 ```shell
 python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu130
 python -m pip install -r requirements.txt
 python download_assets.py
 python prepare_data.py
-python train_experiment.py --variant pretrained --out runs/pretrained
-python train_experiment.py --variant dynamic --out runs/dynamic
 python prepare_data.py --train-tokens 0 --output-dir assets/processed_full
-python train_full_epochs.py --micro-batch 16
+python story_validation.py --official --device cuda --micro-batch 4 --out runs/story_reference/official.json
+python train_full_epochs.py --story-from-scratch --story-only-validation --max-epochs 10 --micro-batch 16 --out runs/dynamic_story10
 ```
 
-The downloader fetches pinned revisions of the original corpus, tokenizer and baseline weights. The first training run starts from random initialization and processes 20M prediction targets. Full-corpus training continues from that pilot's model **and AdamW optimizer state**. Each full epoch visits all **463,833,311 next-token targets** once. Stories are separated by EOS and packed into 512-token blocks that can cross story boundaries. The final short block is included in full-corpus training.
+The commands prepare the training stream at `assets/processed_full/train.bin`, the fixed validation stream at `assets/processed/valid.bin`, and the official story-packed score at `runs/story_reference/official.json`. Training reads those files and the local configuration in `assets/model`. Each epoch covers **463,833,311 next-token targets** from 2,119,489 stories. The packer fits consecutive short stories into blocks of up to 512, splits longer stories, and masks padding targets. [Packing code](story_packing.py)
 
-Both models are scored on the same fixed **131,072 validation tokens**, using the same ordering and evaluation microbatch. The effective training batch is 32 sequences. Reduce `--micro-batch` if GPU memory is limited. Full training compares epoch-end loss with the official target, keeps the best epoch in `runs/dynamic_full/best.pt`, and saves a resumable checkpoint in `runs/dynamic_full/checkpoint.pt`. Restart a full run with `python train_full_epochs.py --micro-batch 16 --resume`. The default stopping rule is reaching the reference NLL, three epochs without a cumulative improvement of 0.002 NLL, or 20 full epochs.
+The dynamic model starts with random weights (seed 42) and fresh AdamW state. The learning rate rises to 0.0003 over 500 updates and stays there for the planned ten epochs. Each update uses 32 sequences. Adjust `--micro-batch` for available memory. The recorded run switched from microbatch 16 to fused microbatch 32 at step 79,250. Story-packed evaluation ran at every epoch end from the start and became the sole validation protocol at step 97,000. The command above uses it from step zero. Append `--resume` to continue from the latest checkpoint. The trainer selects `runs/dynamic_story10/best.pt` by epoch-end story NLL.
 
-If the Hub client stalls during setup, `python download_assets.py --direct` uses resumable HTTP ranges. Run `python download_assets.py --verify-only` to verify local files offline.
+After the initial download, all preparation, scoring, training and generation commands run offline. `python download_assets.py --verify-only` checks the nine local source files. For a resumable direct HTTP download, use `python download_assets.py --direct`. The mirror route tested on this machine was `python download_assets.py --endpoint https://hf-mirror.com --no-proxy`.
 
-The figure and measurements are a snapshot of completed epochs. To rebuild them from your logs, install Matplotlib and run `python results/export_validation.py --runs runs`.
+### Generate a continuation
+
+To try the model while training continues, download `drop-the-ffn-step-157000.pt` from the release into the repository root. This inference-only checkpoint contains the model weights captured at step 157,000. For a CPU-only setup, install `python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu`, then `python -m pip install -r requirements.txt`. Fetch the two small configuration/tokenizer files and generate a story. [Download the step 157,000 release](https://github.com/jiaminres/drop-the-ffn/releases/tag/story10-step-157000)
+
+```shell
+hf download roneneldan/TinyStories-28M config.json tokenizer.json --revision 52dabea9997faf578489d619249616926e54ed18 --local-dir assets/model
+python generate_story.py --checkpoint drop-the-ffn-step-157000.pt --prompt "Once upon a time," --max-new-tokens 160 --out runs/story_samples/released.json
+```
+
+For a locally trained model and an official-weight comparison after full asset preparation, use the commands below. All examples use greedy decoding and the same tokenizer. Repeat `--prompt` to generate multiple stories. The output JSON records the full prompt, continuation, generated token IDs and stopping reason.
+
+```shell
+python generate_story.py --checkpoint runs/dynamic_story10/best.pt --prompt "Once upon a time," --max-new-tokens 160 --out runs/story_samples/dynamic.json
+python generate_story.py --official --prompt "Once upon a time," --max-new-tokens 160 --out runs/story_samples/official.json
+```
+
+### Historical 20M-token pilot
+
+The curve below follows an earlier run that continued from a 20M-target pilot through two full epochs. Its NLL was **1.7319** after epoch one and **1.6584** (PPL **5.25**) after epoch two. The official checkpoint scored **1.5869** (PPL **4.89**) on that run's **131,072** held-out targets from fixed 512-token blocks. The story-packed scores at the top use a different validation set of targets. [Historical measurements](results/validation.csv)
+
+![Historical pilot and continuation, fixed-block validation NLL against cumulative training targets](results/validation.svg)
+
+To reproduce that run with the prepared files, run `python train_experiment.py --variant pretrained --out runs/pretrained`, then `python train_experiment.py --variant dynamic --out runs/dynamic`, then `python train_full_epochs.py --micro-batch 16 --pause-after-epoch 2`. The last command loads the pilot's weights and AdamW state. To regenerate its curve from the logs, install Matplotlib and run `python results/export_validation.py --runs runs`.
 
 ## Data, attribution and license
 

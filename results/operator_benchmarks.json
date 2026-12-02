@@ -1,0 +1,189 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5090",
+  "torch": "2.11.0+cu130",
+  "precision": "CUDA BF16 autocast",
+  "single_layer": {
+    "measurement": "One complete mixer including Q/K projections. Peak allocations above pre-forward allocation. Times are medians after warmup.",
+    "reproduce": "python benchmark_channel_mixer.py --batch 16 --length 512 --backends eager triton sdpa",
+    "measurements": [
+      {
+        "backend": "eager",
+        "batch": 16,
+        "length": 512,
+        "forward_peak_mib": 3088.5,
+        "forward_end_live_mib": 2080.5,
+        "backward_peak_mib": 4648.5,
+        "forward_ms": 6.529376029968262,
+        "backward_ms": 11.241951942443848
+      },
+      {
+        "backend": "triton",
+        "batch": 16,
+        "length": 512,
+        "forward_peak_mib": 552.5,
+        "forward_end_live_mib": 552.5,
+        "backward_peak_mib": 1080.5,
+        "forward_ms": 0.9738879799842834,
+        "backward_ms": 1.4939839839935303
+      },
+      {
+        "backend": "sdpa",
+        "batch": 16,
+        "length": 512,
+        "forward_peak_mib": 688.5009765625,
+        "forward_end_live_mib": 680.5009765625,
+        "backward_peak_mib": 2360.50146484375,
+        "forward_ms": 1.815392017364502,
+        "backward_ms": 5.247456073760986
+      }
+    ]
+  },
+  "triton_vs_eager_bf16": {
+    "score_scale_0.0": {
+      "output": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      },
+      "dQ": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      },
+      "dK": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      },
+      "dV": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      }
+    },
+    "score_scale_1.0": {
+      "output": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      },
+      "dQ": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      },
+      "dK": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      },
+      "dV": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      }
+    },
+    "score_scale_3.0": {
+      "output": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      },
+      "dQ": {
+        "relative_l2": 1.3074036075977347e-07,
+        "max_error_over_peak": 4.152051360506448e-07
+      },
+      "dK": {
+        "relative_l2": 3.057661160710268e-05,
+        "max_error_over_peak": 0.00027901786961592734
+      },
+      "dV": {
+        "relative_l2": 0.0,
+        "max_error_over_peak": 0.0
+      }
+    },
+    "whole_module": {
+      "output": {
+        "relative_l2": 3.6895002267556265e-05,
+        "max_error_over_peak": 0.0005060728872194886
+      },
+      "dX": {
+        "relative_l2": 2.6200486900052056e-05,
+        "max_error_over_peak": 0.00028169015422463417
+      },
+      "dWq": {
+        "relative_l2": 1.1936084774788469e-05,
+        "max_error_over_peak": 0.00046296295477077365
+      },
+      "dWk": {
+        "relative_l2": 3.2093921618070453e-05,
+        "max_error_over_peak": 0.0007530120201408863
+      }
+    }
+  },
+  "whole_model": {
+    "measurement": "Separate six-step training replays from the same checkpoint and minibatches. Throughput uses effective (non-padding) targets from steps 3-6. Peak is maximum allocated GPU memory across all six steps. Validation used the earlier 131072-target flat-block protocol.",
+    "measurements": [
+      {
+        "backend": "eager",
+        "micro_batch": 16,
+        "effective_batch": 32,
+        "step": 79250,
+        "validation": {
+          "val_nll": 1.7314890176057816,
+          "val_ppl": 5.64905919766492,
+          "eval_tokens": 131072
+        },
+        "first_train_nll": 1.6124071430634725,
+        "first_grad_norm": 1.0296313762664795,
+        "peak_allocated_gib": 25.17199468612671,
+        "effective_targets_per_sec": 31295.12542176337,
+        "step_seconds": [
+          0.6767172999680042,
+          0.4007030001375824,
+          0.4004726998973638,
+          0.4043018000666052,
+          0.4034228001255542,
+          0.40432219998911023
+        ]
+      },
+      {
+        "backend": "triton",
+        "micro_batch": 16,
+        "effective_batch": 32,
+        "step": 79250,
+        "validation": {
+          "val_nll": 1.7313876561820507,
+          "val_ppl": 5.648486630000532,
+          "eval_tokens": 131072
+        },
+        "first_train_nll": 1.6123454590972115,
+        "first_grad_norm": 1.0300467014312744,
+        "peak_allocated_gib": 13.359494686126709,
+        "effective_targets_per_sec": 75255.87354450024,
+        "step_seconds": [
+          0.3652417999692261,
+          0.16705720010213554,
+          0.16570300003513694,
+          0.16736590000800788,
+          0.1670114998705685,
+          0.17048520012758672
+        ]
+      },
+      {
+        "backend": "triton",
+        "micro_batch": 32,
+        "effective_batch": 32,
+        "step": 79250,
+        "validation": {
+          "val_nll": 1.7313876561820507,
+          "val_ppl": 5.648486630000532,
+          "eval_tokens": 131072
+        },
+        "first_train_nll": 1.612332069163072,
+        "first_grad_norm": 1.0297276973724365,
+        "peak_allocated_gib": 25.911597728729248,
+        "effective_targets_per_sec": 74882.44715319053,
+        "step_seconds": [
+          0.5167406999971718,
+          0.16510230000130832,
+          0.16569650010205805,
+          0.16721259988844395,
+          0.17047049989923835,
+          0.17053000000305474
+        ]
+      }
+    ]
+  }
+}
