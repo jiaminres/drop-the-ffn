@@ -69,6 +69,20 @@ The FFN therefore accounts for **84.21% of the main matrix weights in a layer** 
 
 The **whole-model share** depends on depth and vocabulary size. For 32 layers, `d = 4,096` and a vocabulary of 131,072, the FFNs contain 6.442B weights, row attention contains 1.208B, and each vocabulary matrix adds 0.537B. The FFN accounts for **78.69%** of the model's main weights with tied input and output embeddings, or **73.85%** with separate input and output weights. This example omits biases, normalization and other learned tables. The TinyStories baseline measured above uses a two-matrix FFN and ordinary multi-head attention.
 
+### Worked example — the dense Qwen3.6-27B hybrid
+
+Qwen3.6-27B repeats three Gated DeltaNet linear-attention layers and one gated full-attention layer 16 times. All 64 language layers have the same SwiGLU FFN with `3 × 5,120 × 17,408 = 267,386,880` weights per layer. The intermediate width is `3.4d`. Full attention uses 24 query heads and 4 KV heads of dimension 256 (six queries per KV head); its query projection also produces an output gate. The linear-attention count includes its gates, convolution and state-update parameters. [Official architecture](https://huggingface.co/Qwen/Qwen3.6-27B#model-overview) · [Pinned configuration](https://huggingface.co/Qwen/Qwen3.6-27B/blob/1cda14dd71a3f47115850eb790f416f165da1cb5/config.json)
+
+| Scope | All parameters in scope | Share from the language backbone FFNs |
+| --- | ---: | ---: |
+| One linear-attention layer (48 such layers) | 383,273,184 | 69.76% |
+| One full-attention layer (16 such layers) | 372,255,232 | 71.83% |
+| All 64 language backbone layers | 24,353,196,544 | **70.27%** |
+| Main language model, including final norm and untied input/output vocabulary weights | 26,895,998,464 | **63.63%** |
+| Entire released checkpoint, including vision and multi-token prediction (MTP) | 27,781,427,952 | **61.60%** |
+
+Counts use the tensor shapes from all 15 official safetensors shard headers. The first two rows count one layer's FFN; the other rows count the same **17,112,760,320** weights across the 64 language FFNs. If replacements stored one eighth as many weights and every other module retained its size, the main language model would have **11.922B** parameters and the released checkpoint would have **12.808B**. This estimates a parameter budget; the quality of such a Qwen3.6-27B replacement has yet to be measured. [Official weight index](https://huggingface.co/Qwen/Qwen3.6-27B/blob/1cda14dd71a3f47115850eb790f416f165da1cb5/model.safetensors.index.json)
+
 ## Reproduce the experiment
 
 Use Python 3.12 and a BF16-capable NVIDIA GPU for the reported training path. We ran on one RTX 5090 with PyTorch 2.11.0+cu130. In a fresh virtual environment, install the GPU build of PyTorch compatible with your driver. The commands below use the CUDA 13.0 build from the experiment:
