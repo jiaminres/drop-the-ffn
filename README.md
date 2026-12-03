@@ -20,6 +20,27 @@ One full token-attention head of the same query/key width forms `n²r` score MAC
 
 These ratios cover score formation alone. The projections, softmax and value reduction add work. A conventional FFN also scales linearly in `n` at fixed width. The backbone still alternates global causal token attention with locally masked token attention. All training here used contexts of up to **512 tokens**. The long lengths in the table are arithmetic examples.
 
+### More channel interactions per learned weight
+
+**At a fixed hidden width and query/key dimension, doubling both sides of the channel score table doubles the Q/K/V weights and creates four times as many scores per token.** A dense projection from `a` inputs to `b` outputs stores `a × b` weights, so doubling both dimensions quadruples its weights. In column attention, one projection produces a query for each output and another produces a key for each candidate value. Their dot products generate the entire table from the current token. All scores in a row share the same query, and all scores in a column share the same key.
+
+The baseline for this width experiment is the **shared-K/V model**. Each of eight groups reads its own 64 inputs through the same Q projection. K and V each read the full 512-channel token once and are shared across the groups. Let `a` be the number of queries per group, `b` the number of shared key/value pairs, and `r = 54` the length of each query and key. The three bias-free projections store `64ar + 512br + 512b` weights. Every token produces `8ab` scores at a cost of `8abr` multiply–accumulates (MACs) for scoring, plus `8ab` for the weighted sums of values.
+
+In the first proposed run, `a = b = 128`. Each group projects `64 → 128 × 54` for Q. The token projects `512 → 128 × 54` for K and `512 → 128` for V. Each of the 1,024 group outputs can mix all 128 projected scalar values. A learned output projection `W_O` then maps `1,024 → 512` back to the residual stream. The 64-slot baseline concatenates directly to 512.
+
+| Queries and keys per group¹ | Q/K/V weights per layer | Additional W_O weights | Scores per token and layer | Forward matrix MACs per token and layer | Whole-model parameters |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 · current | 2,023,424 | 0 | 32,768 (1×) | 5,373,952 | 51,377,664 |
+| 128 · proposed | 4,046,848 | 524,288 | 131,072 (4×) | 14,876,672 | 71,759,360 |
+| 192 · proposed | 6,070,272 | 786,432 | 294,912 (9×) | 27,721,728 | 90,043,904 |
+| 256 · proposed | 8,093,696 | 1,048,576 | 524,288 (16×) | 44,171,264 | 108,328,448 |
+
+¹ Each group sees the same keys and values. MACs cover the mixer's Q/K/V projections, scores, value mixing and any output projection. They exclude elementwise operations such as softmax. At 128 slots the complete mixer grows **2.26× in weights and 2.77× in forward MACs**. The projections and the score table grow at different rates. The current eight mixers together store 16,187,392 weights.
+
+**When can a column mixer require fewer MACs than a fourfold FFN?** Consider widening the residual stream `d` by adding 64-channel groups, keeping 64 slots, `r = 54` and direct concatenation. With one shared Q projection and one global K/V set, the mixer stores `64²r + d × 64 × (r+1)` weights and uses `d × 64 × (3r+2)` matrix MACs per token. Both grow linearly in `d`. The two-matrix `d → 4d → d` FFN uses `8d²` weights and MACs. At `d = 512` the mixer needs 5.37M MACs against the FFN's 2.10M. At `d = 2,048` the same design needs 21.50M against 33.55M. This crossover assumes fixed group width as the backbone grows. The table above holds the backbone fixed and widens the score table inside each group.
+
+**Planned comparison after the current run.** Test 128 slots first, then 192 and 256. At 128 slots, a two-matrix `512 → 4,464 → 512` FFN matches the mixer's 4,571,136 matrix weights exactly. Compare held-out story NLL and accuracy on paired causal prompts at equal training tokens and again at equal training compute. Use the same data order, context and optimizer settings, and record throughput and peak memory. These measurements can show whether a larger score table buys better predictions per parameter or per unit of compute. The quadratic scaling derived here applies to the number of scores. How story understanding scales remains an experimental question.
+
 ## Two TinyStories experiments
 
 | Per-layer replacement | Small model · `dynamic` | Shared-key model · `dynamic_global54` | Official TinyStories-28M |
@@ -45,7 +66,7 @@ The published TinyStories-28M reference scored **1.5232 NLL / 4.5869 PPL**. All 
 
 ## From token rows to channel columns
 
-Think of a hidden state as a table with one row per token and one column per channel. **Row attention** mixes values across visible token positions. **Column attention** in this project mixes values across 64 channels within the same token. The FFN and column mixer both act at each position. The FFN can combine nonlinear features with signed coefficients. Each channel mixer output is a weighted average of the group's original scalar values.
+Think of a hidden state as a table with one row per token and one column per channel. **Row attention** mixes values across visible token positions. **Column attention** mixes values across channels within the same token. The FFN and column mixer both act at each position. The FFN can combine nonlinear features with signed coefficients. In the two configurations below, each mixer output is a weighted average of the group's 64 original scalar values. The shared-K/V width experiment above uses scalar values projected from the whole token.
 
 For one token, split the hidden vector `x` into eight groups `x_j` of 64 channels. In the small model, each group passes through two shared projections, `64 → 64 × 32`, to produce its own Q and K. In the shared-key model, each group's Q projection is `64 → 64 × 54`. A separate `512 → 64 × 54` projection produces one K from the full token. Every group compares its own Q against that same K. Values remain local in both configurations.
 
