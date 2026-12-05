@@ -66,7 +66,19 @@ The scorer defaults to BF16 mixed precision and processes four blocks of up to 5
 
 Each token splits its 512 channels into eight groups. Each group produces 256 queries. The full token supplies 256 shared keys and 256 scalar values. Each group computes `softmax(QKᵀ / √54)` and uses those weights to mix the values. The eight outputs are concatenated and projected back to 512 channels. [Column attention](channel_mixer.py)
 
-With `m` slots and the other dimensions fixed, the four projections have `35,712 × m` learned weights per layer. Scoring takes `8 × 54 × m²` multiply–accumulates per token. Doubling the slots doubles the projection weights and produces four times as many scores. At fixed channel width, column attention costs **O(n)** for a sequence of `n` tokens. Global row attention still scores pairs of token positions, with **O(n²)** cost. [Triton column kernel](channel_attention_triton.py) · [Row attention with RoPE](rotary_row_attention.py)
+With `m` slots per group and the other dimensions fixed, the four projections have `35,712 × m` learned weights per layer. Each query and key has 54 components, and each value is a scalar.
+
+| Projection | Weight count | At `m = 256` |
+| --- | --- | ---: |
+| Q (64 input channels per group) | `64 × (54m) = 3,456m` | 884,736 |
+| K (all 512 input channels) | `512 × (54m) = 27,648m` | 7,077,888 |
+| V (all 512 input channels) | `512 × m = 512m` | 131,072 |
+| Output (eight groups concatenated) | `(8m) × 512 = 4,096m` | 1,048,576 |
+| **Total per layer** | **`35,712m`** | **9,142,272** |
+
+All eight groups apply **the same Q matrix** to their own 64 input channels, so its weights count once. The output projection takes all eight groups together, giving it `8m` input channels.
+
+Scoring takes `8 × 54 × m²` multiply–accumulates per token. Doubling the slots doubles the projection weights and produces four times as many scores. At fixed channel width, column attention costs **O(n)** for a sequence of `n` tokens. Global row attention still scores pairs of token positions, with **O(n²)** cost. [Triton column kernel](channel_attention_triton.py) · [Row attention with RoPE](rotary_row_attention.py)
 
 During GPU training, the Triton column kernel computes scores in tiles and recomputes Q during the backward pass. Since step 58,061, row attention has used PyTorch’s fused SDPA with online softmax, which avoids keeping a full probability matrix for each head. [Kernel checks and benchmarks](verify_wide_model.py)
 
