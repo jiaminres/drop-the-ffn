@@ -1,7 +1,7 @@
 # Local datasets, upstream weights and generated training artifacts
 /assets/
 /runs/
-/TinyStories_experiment.zip
+/*.zip
 *.pt
 *.pth
 *.safetensors

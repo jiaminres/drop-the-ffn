@@ -6,55 +6,39 @@ import hashlib
 import json
 from itertools import islice
 from pathlib import Path
-import re
+import shutil
 from tempfile import TemporaryDirectory
 
 import numpy as np
 from tokenizers import Tokenizer
 
+from download_assets import FILES, TOKENIZER
+
 
 ASSETS = Path(__file__).resolve().parent / "assets"
+DEFAULT_OUTPUT = ASSETS / "processed_full"
 EOS = "<|endoftext|>"
 MARKER = EOS.encode("ascii")
-# Hugging Face LFS pointers for the original two text files (not the V2 corpus).
-SOURCES = {
-    "train": (1924281556, "c5cf5e22ff13614e830afbe61a99fbcbe8bcb7dd72252b989fa1117a368d401f"),
-    "valid": (19447282, "94e431816c4cce81ff71e4408ff8d3bda9a42e8d2663986697c3954288cb38b4"),
-}
+VALIDATION_TOKENS = 262_144
 
 
 def sha256(path):
-    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(4 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify_source(path, split, prefix_manifest):
-    full_size, expected_digest = SOURCES[split]
+def verify_source(path):
+    full_size, expected_digest = FILES["data/" + path.name]
     size = path.stat().st_size
-    info = {"file": path.name, "bytes": size, "complete": prefix_manifest is None}
-    if prefix_manifest is not None:
-        receipt = json.loads(prefix_manifest.read_text(encoding="utf-8-sig"))
-        url_pattern = r"https://huggingface\.co/datasets/roneneldan/TinyStories/resolve/[0-9a-f]{40}/TinyStories-train\.txt"
-        if not re.fullmatch(url_pattern, receipt["url"]):
-            raise ValueError(f"Unexpected dataset or unpinned training prefix URL: {receipt['url']}")
-        if not 0 < size < full_size or receipt["content_range"] != f"bytes 0-{size - 1}/{full_size}":
-            raise ValueError("Training prefix byte range does not match its actual file length.")
-        expected_digest = receipt["sha256"]
-        info.update(url=receipt["url"], content_range=receipt["content_range"])
-    elif size != full_size:
+    if size != full_size:
         raise ValueError(f"{path} is {size:,} bytes; expected the complete original {full_size:,}-byte file.")
     if sha256(path) != expected_digest:
         raise ValueError(f"SHA-256 mismatch for {path}.")
-    info["sha256"] = expected_digest
-    return info
+    return {"file": path.name, "bytes": size, "complete": True, "sha256": expected_digest}
 
 
-def iter_stories(path, complete):
-    # Join text across physical lines. A ranged download may end mid-UTF-8
-    # character, so decode only after the story delimiter has been seen.
+def iter_stories(path):
+    # A whole story can span multiple physical lines.
     story = bytearray()
     with path.open("rb") as stream:
         for line in stream:
@@ -66,14 +50,14 @@ def iter_stories(path, complete):
                     yield body.decode("utf-8")
                 story.clear()
             story.extend(pieces[-1])
-    if complete and story.strip():
+    if story.strip():
         yield story.strip().decode("utf-8")
 
 
-def write_split(source, target, tokenizer, eos_id, limit, complete, vocab_size):
+def write_split(source, target, tokenizer, eos_id, limit, vocab_size):
     written = stories = 0
     digest = hashlib.sha256()
-    with target.open("xb") as output, closing(iter_stories(source, complete)) as texts:
+    with target.open("xb") as output, closing(iter_stories(source)) as texts:
         while (batch := list(islice(texts, 256))):
             token_ids = []
             for encoding in tokenizer.encode_batch(batch, add_special_tokens=False):
@@ -100,7 +84,7 @@ def verify_existing(output, settings):
     meta = json.loads((output / "meta.json").read_text(encoding="utf-8"))
     if any(meta.get(key) != value for key, value in settings.items()):
         raise ValueError(f"Inputs or preparation settings differ from {output}/meta.json. Choose another --output-dir.")
-    for split in SOURCES:
+    for split in ("train", "valid"):
         recorded = meta["splits"][split]
         path = output / f"{split}.bin"
         if path.stat().st_size != recorded["tokens"] * 2 or sha256(path) != recorded["sha256"]:
@@ -108,22 +92,28 @@ def verify_existing(output, settings):
     return meta
 
 
+def publish_validation(source, destination, digest):
+    """Publish the verified validation stream at the path used by the trainer and evaluator."""
+    if destination.exists():
+        if sha256(destination) != digest:
+            raise ValueError(f"Existing validation stream differs from the prepared split: {destination}")
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        staged = Path(temp) / "valid.bin"
+        shutil.copyfile(source, staged)
+        staged.replace(destination)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=ASSETS / "model")
     parser.add_argument("--data-dir", type=Path, default=ASSETS / "data")
-    parser.add_argument("--output-dir", type=Path, default=ASSETS / "processed")
-    parser.add_argument("--train-tokens", type=int, default=21_000_000, help="Minimum tokens, rounded up to a story boundary; 0 selects all stories.")
-    parser.add_argument("--valid-tokens", type=int, default=262_144, help="Minimum number of tokens from the start of the fixed validation split; 0 selects all.")
-    parser.add_argument("--train-prefix-manifest", type=Path, help="Receipt for an intentional byte-range download: pinned url, content_range and sha256.")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT, help="Destination for train.bin, valid.bin and meta.json")
     args = parser.parse_args()
-    limits = {"train": args.train_tokens, "valid": args.valid_tokens}
-    if min(limits.values()) < 0:
-        parser.error("Token limits must be nonnegative.")
-
-    paths = {split: args.data_dir / f"TinyStories-{split}.txt" for split in SOURCES}
-    sources = {split: verify_source(path, split, args.train_prefix_manifest if split == "train" else None)
-               for split, path in paths.items()}
+    limits = {"train": 0, "valid": VALIDATION_TOKENS}
+    paths = {split: args.data_dir / f"TinyStories-{split}.txt" for split in limits}
+    sources = {split: verify_source(path) for split, path in paths.items()}
     config = json.loads((args.model_dir / "config.json").read_text(encoding="utf-8"))
     tokenizer_file = args.model_dir / "tokenizer.json"
     tokenizer = Tokenizer.from_file(str(tokenizer_file))
@@ -131,15 +121,16 @@ def main():
     tokenizer.no_padding()
     eos_id = tokenizer.token_to_id(EOS)
     vocab_size = config["vocab_size"]
-    if eos_id != config["eos_token_id"] or eos_id != 50256 or vocab_size != 50257:
-        raise ValueError("Expected the TinyStories-28M tokenizer and matching GPT-Neo model configuration.")
+    tokenizer_hash = sha256(tokenizer_file)
+    if tokenizer_hash != TOKENIZER[1] or eos_id != config["eos_token_id"] or eos_id != 50256 or vocab_size != 50257:
+        raise ValueError("Expected the pinned TinyStories tokenizer and its matching GPT-Neo vocabulary.")
 
     settings = {
         "format_version": 1,
         "dtype": "<u2",
         "vocab_size": vocab_size,
         "eos_token_id": eos_id,
-        "tokenizer_sha256": sha256(tokenizer_file),
+        "tokenizer_sha256": tokenizer_hash,
         "sources": sources,
         "minimum_tokens": limits,
         "packing": "UTF-8 stories in source order; strip outer ASCII whitespace, preserve internal line breaks, append one EOS per nonempty story. No padding or truncation.",
@@ -153,10 +144,10 @@ def main():
             stage = Path(temp) / "ready"
             stage.mkdir()
             splits = {}
-            for split in SOURCES:
+            for split in paths:
                 print(f"Encoding {split}...", flush=True)
                 splits[split] = write_split(paths[split], stage / f"{split}.bin", tokenizer, eos_id,
-                                            limits[split], sources[split]["complete"], vocab_size)
+                                            limits[split], vocab_size)
             meta = {**settings, "splits": splits}
             (stage / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
             if output.is_dir() and not any(output.iterdir()):
@@ -167,6 +158,8 @@ def main():
                 if not (output / "meta.json").is_file():
                     raise
                 meta = verify_existing(output, settings)
+    if output.resolve() == DEFAULT_OUTPUT:
+        publish_validation(output/"valid.bin", ASSETS/"processed"/"valid.bin", meta["splits"]["valid"]["sha256"])
     for split, info in meta["splits"].items():
         print(f"{split}: {info['tokens']:,} tokens, {info['stories']:,} stories, {info['sha256']}")
 

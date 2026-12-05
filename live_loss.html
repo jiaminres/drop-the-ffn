@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TinyStories · 实时损失</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Inter", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      color: #172b2b; background: #f5f7f5; font-variant-numeric: tabular-nums;
+      --muted: #586966; --grid: #e4eae7; --border: #cfdad5;
+      --raw: #7796b0; --accent: #086c5d; --val: #aa5425;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1360px; margin: 0 auto; padding: 34px clamp(16px, 4vw, 64px) 30px; }
+    header, .title-row, .plot-head, .legend, .status { display: flex; align-items: center; }
+    header, .plot-head { justify-content: space-between; gap: 16px; }
+    .title-row { gap: 11px; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(22px, 2.6vw, 34px); font-weight: 650; letter-spacing: -.045em; }
+    .mark { width: 28px; height: 28px; color: var(--accent); flex: none; }
+    #name { color: var(--muted); font: 12px/1.5 "IBM Plex Mono", Consolas, monospace; margin-top: 8px; overflow-wrap: anywhere; }
+    .status { font-size: 13px; color: var(--muted); gap: 8px; flex-shrink: 0; }
+    #lamp { width: 8px; height: 8px; border-radius: 50%; background: #84918d; }
+    #lamp.ok { background: var(--accent); }
+    #lamp.error { background: #b25134; }
+    .metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); margin: 26px 0 24px;
+               background: white; border: 1px solid var(--border); border-radius: 13px; }
+    .metric { padding: 18px clamp(12px,2.2vw,31px); min-width: 0; }
+    .metric + .metric { border-left: 1px solid var(--grid); }
+    .label { color: var(--muted); font-size: 13px; }
+    .value { font: 500 clamp(22px,3.5vw,43px)/1.22 "IBM Plex Mono", Consolas, monospace;
+             margin: 7px 0 4px; letter-spacing: -.055em; }
+    .detail { min-height: 16px; font-size: 12px; color: var(--muted); }
+    .chart-card { background: white; border: 1px solid var(--border); border-radius: 13px; padding: 22px clamp(10px,1.7vw,24px) 12px; }
+    .plot-head { padding: 0 3px; }
+    h2 { font-size: 19px; font-weight: 600; }
+    button { border: 0; cursor: pointer; font: inherit; color: inherit; }
+    button:focus-visible, canvas:focus-visible { outline: 2px solid #326fbc; outline-offset: 2px; }
+    .legend { flex-wrap: wrap; column-gap: 16px; row-gap: 4px; margin: 12px 3px 4px; }
+    .legend button { padding: 5px 0; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); background: none; }
+    .legend button[aria-pressed="false"] { text-decoration: line-through; color: #73817c; }
+    .legend button[aria-pressed="false"] i { opacity: .3; }
+    .line { display: inline-block; width: 22px; height: 0; border-top: 2px solid var(--raw); }
+    .line.val { position: relative; border-top-style: dashed; border-color: var(--val); }
+    .line.val::after { content: ""; position: absolute; height: 5px; width: 5px; background: white; border: 1.5px solid var(--val); border-radius: 50%; left: 7px; top: -4px; }
+    .canvas-wrap { position: relative; margin-top: 4px; }
+    #plot { width: 100%; height: clamp(295px, 49vh, 560px); display: block; touch-action: pan-y; }
+    #empty { position: absolute; top: 44%; left: 0; width: 100%; text-align: center; font-size: 14px; color: var(--muted); pointer-events: none; }
+    #marker { position: absolute; border-left: 1px dashed #607a71; pointer-events: none; }
+    #tooltip { position: absolute; z-index: 1; max-width: calc(100% - 8px); background: #fff; border: 1px solid #c7d4cc;
+               border-radius: 7px; padding: 9px 11px; color: #253b35; font-size: 12px; line-height: 1.65;
+               box-shadow: 0 3px 10px #23352912; white-space: pre-line; pointer-events: none; }
+    .chart-notes { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
+                  border-top: 1px solid var(--grid); padding: 9px 3px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .stale { color: #965220; }
+    @media (max-width: 570px) {
+      main { padding-top: 19px; }
+      header { align-items: flex-start; gap: 6px; }
+      .title-row { gap: 7px; }
+      .mark { width: 23px; height: 23px; }
+      .status { font-size: 11px; margin-top: 6px; gap: 4px; }
+      .metrics { margin: 17px 0 12px; }
+      .metric { padding: 11px 8px; }
+      .value { font-size: clamp(18px,5.5vw,29px); }
+      .label, .detail { font-size: 11px; }
+      .chart-card { padding-top: 14px; }
+      .plot-head { flex-wrap: wrap; gap: 7px; }
+      .legend { column-gap: 10px; }
+      #plot { height: 340px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <div class="title-row">
+        <svg class="mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="26" height="26" rx="7" fill="currentColor"/>
+          <path d="M5 7l5 9 4-5 4 9 5-5" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <h1>TinyStories 实时损失</h1>
+      </div>
+      <p id="name">正在读取训练日志…</p>
+    </div>
+    <div class="status" role="status"><span id="lamp"></span><span id="connection">连接中</span></div>
+  </header>
+  <section class="metrics" aria-label="最新指标">
+    <div class="metric"><div class="label">训练步数</div><div class="value" id="step">—</div><div class="detail" id="interval">等待训练记录</div></div>
+    <div class="metric"><div class="label">训练损失</div><div class="value" id="train">—</div><div class="detail">最近一条训练记录</div></div>
+    <div class="metric"><div class="label">去重验证损失</div><div class="value" id="validation">—</div><div class="detail" id="val-step">等待验证记录</div></div>
+  </section>
+  <section class="chart-card" aria-label="损失图表">
+    <div class="plot-head">
+      <h2>最近 250 步的损失</h2>
+    </div>
+    <div class="legend" role="group" aria-label="曲线显示开关">
+      <button type="button" data-series="train" aria-pressed="true"><i class="line"></i>训练损失</button>
+      <button type="button" data-series="validation" aria-pressed="true"><i class="line val"></i>去重验证损失</button>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="plot" tabindex="0" aria-label="横轴为训练步数，纵轴为损失 NLL。左右方向键查看记录。"></canvas>
+      <div id="empty">等待读取日志…</div>
+      <div id="marker" hidden></div><div id="tooltip" role="status" hidden></div>
+    </div>
+    <div class="chart-notes"><span>每 3 秒读取日志 · 悬停或轻触查看数值</span><span id="freshness">等待日志更新</span></div>
+  </section>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const plot = byId("plot");
+const ctx = plot.getContext("2d");
+const train = [], validation = [];
+const shown = {train: true, validation: true};
+const colors = {raw: "#7796b0", validation: "#aa5425"};
+const stepText = n => n.toLocaleString("en-US");
+const fmt = n => n.toFixed(5);
+const windowSteps = 250;
+let cursor = null, updateTime = null, layout = null, selected = null;
+let lastPointer = null, requestOK = false;
+
+function lower(rows, step) {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (rows[mid][0] < step) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+function merge(rows, items) {
+  for (const pair of items) {
+    const [step, loss] = pair;
+    if (!Number.isSafeInteger(step) || step < 0 || !Number.isFinite(loss)) continue;
+    if (!rows.length || step > rows[rows.length - 1][0]) {
+      rows.push(pair);
+    } else {
+      const i = lower(rows, step);
+      if (rows[i][0] === step) rows[i] = pair; else rows.splice(i, 0, pair);
+    }
+  }
+}
+
+function setCards() {
+  const t = train.at(-1), v = validation.at(-1), prev = train.at(-2);
+  byId("step").textContent = t ? stepText(t[0]) : "—";
+  byId("train").textContent = t ? fmt(t[1]) : "—";
+  byId("validation").textContent = v ? fmt(v[1]) : "—";
+  byId("val-step").textContent = v ? "第 " + stepText(v[0]) + " 步" : "等待验证记录";
+  byId("interval").textContent = prev ? "最近记录间隔 " + stepText(t[0] - prev[0]) + " 步" : "按实际日志步数";
+}
+
+function updateFreshness() {
+  const node = byId("freshness");
+  if (updateTime === null) { node.textContent = "等待日志更新"; return; }
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - updateTime));
+  const age = seconds < 60 ? seconds + " 秒前" : seconds < 3600 ? Math.floor(seconds / 60) + " 分钟前" : Math.floor(seconds / 3600) + " 小时前";
+  node.textContent = "日志最近写入 " + age;
+  node.classList.toggle("stale", seconds >= 90);
+}
+
+function tickUnit(raw) {
+  const scale = Math.pow(10, Math.floor(Math.log10(raw)));
+  const multiple = raw / scale;
+  return scale * (multiple <= 1 ? 1 : multiple <= 2 ? 2 : multiple <= 2.5 ? 2.5 : multiple <= 5 ? 5 : 10);
+}
+
+function path(rows, begin, end, color, width, dash) {
+  if (end <= begin) return;
+  const {px, py} = layout;
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash);
+  ctx.beginPath();
+  for (let i=begin; i<end; i++) {
+    const x=px(rows[i][0]), y=py(rows[i][1]);
+    if (i === begin) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+  }
+  ctx.stroke(); ctx.setLineDash([]);
+  if (end - begin === 1) {
+    ctx.beginPath(); ctx.arc(px(rows[begin][0]), py(rows[begin][1]), 2, 0, 2*Math.PI); ctx.fillStyle = color; ctx.fill();
+  }
+}
+
+function draw() {
+  const w = plot.clientWidth, h = plot.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  plot.width = Math.round(w*dpr); plot.height = Math.round(h*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const left = 54, right = w - 15, top = 26, bottom = h - 43;
+  const latest = Math.max(train.at(-1)?.[0] || 0, validation.at(-1)?.[0] || 0);
+  const x0 = Math.max(0, latest - windowSteps + 1), x1 = Math.max(x0 + 1, latest);
+  const ti = lower(train,x0), vi = lower(validation,x0);
+  let min = Infinity, max = -Infinity;
+  for (const [key,rows,start] of [["train",train,ti],["validation",validation,vi]]) {
+    if (!shown[key]) continue;
+    for (let i = start; i < rows.length; i++) {
+      min = Math.min(min, rows[i][1]); max = Math.max(max,rows[i][1]);
+    }
+  }
+  const empty = byId("empty");
+  if (!Number.isFinite(min)) {
+    layout = null; hideTip(); empty.hidden = false;
+    empty.textContent = (train.length || validation.length) ? "当前范围没有可见数据" : requestOK ? "等待第一条损失记录" : "等待读取日志…";
+    return;
+  }
+  empty.hidden = true;
+  const pad = Math.max((max-min)*.07, .005);
+  const unit = tickUnit((max-min+2*pad) / 5);
+  const y0 = Math.max(0, Math.floor((min-pad)/unit)*unit);
+  const y1 = Math.max(y0+unit, Math.ceil((max+pad)/unit)*unit);
+  const px = val => left+(val-x0)/(x1-x0)*(right-left);
+  const py = val => bottom-(val-y0)/(y1-y0)*(bottom-top);
+  layout = {px,py,left,right,top,bottom,x0,x1};
+  ctx.font = '11px Consolas, "Microsoft YaHei UI", monospace';
+  ctx.strokeStyle = "#e4eae7"; ctx.lineWidth = 1; ctx.fillStyle = "#586966"; ctx.textBaseline = "middle";
+  const digits = Math.max(0, Math.min(6, Math.ceil(-Math.log10(unit))+1));
+  for (let j=0; j<=Math.round((y1-y0)/unit); j++) {
+    const value = y0+j*unit, y = py(value);
+    ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(right,y); ctx.stroke();
+    ctx.textAlign = "right"; ctx.fillText(Number(value.toFixed(digits)).toString(),left-7,y);
+  }
+  ctx.textAlign = "left"; ctx.fillText("损失 NLL",4,10);
+  const xu = Math.max(1, Math.ceil(tickUnit((x1-x0)/Math.max(2,Math.floor((right-left)/90)))));
+  ctx.textBaseline="top";
+  for (let s=Math.ceil(x0/xu)*xu; s<=x1; s+=xu) {
+    const x = px(s);
+    ctx.beginPath(); ctx.moveTo(x,bottom); ctx.lineTo(x,bottom+4); ctx.stroke();
+    ctx.textAlign = x > right-24 ? "right" : "center"; ctx.fillText(stepText(s),x,bottom+8);
+  }
+  ctx.textAlign="right"; ctx.fillText("训练步数",right,h-13);
+  ctx.save(); ctx.beginPath(); ctx.rect(left-3,top-3,right-left+6,bottom-top+6); ctx.clip();
+  if (shown.train) path(train,ti,train.length,colors.raw,2,[]);
+  if (shown.validation) {
+    path(validation,vi,validation.length,colors.validation,1.8,[4,4]);
+    for (let i=vi; i<validation.length; i++) {
+      ctx.beginPath(); ctx.arc(px(validation[i][0]),py(validation[i][1]),3.4,0,2*Math.PI);
+      ctx.fillStyle="white"; ctx.fill(); ctx.strokeStyle=colors.validation; ctx.lineWidth=1.8; ctx.stroke();
+    }
+  }
+  ctx.restore();
+  if (lastPointer !== null) pointAt(lastPointer); else if (selected !== null) showTip(selected);
+}
+
+function hideTip() { selected=null; byId("tooltip").hidden=true; byId("marker").hidden=true; }
+function showTip(step) {
+  if (!layout || step < layout.x0 || step > layout.x1) { hideTip(); return; }
+  const lines = ["第 " + stepText(step) + " 步"];
+  for (const [key,rows,label] of [["train",train,"训练损失"],["validation",validation,"去重验证"]]) {
+    if (!shown[key]) continue;
+    const p = rows[lower(rows,step)];
+    if (p && p[0] === step) lines.push(label + "  " + fmt(p[1]));
+  }
+  if (lines.length === 1) { hideTip(); return; }
+  selected=step;
+  const x=layout.px(step), tip=byId("tooltip"), marker=byId("marker");
+  tip.textContent=lines.join("\n"); tip.hidden=false;
+  tip.style.left=Math.max(2,x+tip.offsetWidth+12>plot.clientWidth ? x-tip.offsetWidth-8 : x+8)+"px";
+  tip.style.top=(layout.top+7)+"px";
+  marker.style.left=x+"px"; marker.style.top=layout.top+"px"; marker.style.height=(layout.bottom-layout.top)+"px"; marker.hidden=false;
+}
+
+function pointAt(x) {
+  if (!layout || x<layout.left || x>layout.right) { hideTip(); return; }
+  const step = layout.x0+(x-layout.left)/(layout.right-layout.left)*(layout.x1-layout.x0);
+  let distance=Infinity, nearest=null;
+  for (const rows of [shown.validation ? validation : [], shown.train ? train : []]) {
+    const i=lower(rows,step);
+    for (const j of [i-1,i]) {
+      if (j<0 || j>=rows.length || rows[j][0]<layout.x0) continue;
+      const d=Math.abs(rows[j][0]-step);
+      if (d<distance) { distance=d; nearest=rows[j][0]; }
+    }
+    // A visible validation marker is easy to inspect even in a dense full-history view.
+    if (nearest!==null && Math.abs(layout.px(nearest)-x)<=3 && rows===validation) break;
+  }
+  if (nearest!==null) showTip(nearest);
+}
+function onPointer(e) { lastPointer=e.clientX-plot.getBoundingClientRect().left; pointAt(lastPointer); }
+plot.addEventListener("pointermove",onPointer); plot.addEventListener("pointerdown",onPointer);
+plot.addEventListener("pointerleave",()=>{lastPointer=null;hideTip();});
+plot.addEventListener("blur",()=>{lastPointer=null;hideTip();});
+plot.addEventListener("keydown",e=>{
+  if (!layout || !["ArrowLeft","ArrowRight"].includes(e.key)) return;
+  e.preventDefault(); lastPointer=null;
+  const options=[];
+  for (const rows of [shown.train ? train : [], shown.validation ? validation : []]) {
+    const step=selected ?? layout.x1+1, i=lower(rows,step);
+    const j=e.key==="ArrowLeft" ? i-1 : selected===null ? lower(rows,layout.x0) : i+(rows[i]?.[0]===step ? 1 : 0);
+    if (rows[j] && rows[j][0]>=layout.x0) options.push(rows[j][0]);
+  }
+  if (options.length) showTip(e.key==="ArrowLeft" ? Math.max(...options) : Math.min(...options));
+});
+document.querySelectorAll("[data-series]").forEach(b=>b.addEventListener("click",()=>{
+  const k=b.dataset.series; shown[k]=!shown[k]; b.setAttribute("aria-pressed",String(shown[k])); hideTip(); draw();
+}));
+new ResizeObserver(draw).observe(plot);
+
+async function poll() {
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),10000);
+  try {
+    const suffix=cursor===null ? "" : "?cursor="+encodeURIComponent(cursor);
+    const res=await fetch("/api/loss"+suffix,{cache:"no-store",signal:controller.signal});
+    if (!res.ok) throw new Error("HTTP "+res.status);
+    const data=await res.json();
+    const reset=data.reset || cursor===null;
+    if (reset) { train.length=0; validation.length=0; hideTip(); }
+    merge(train,data.train);
+    merge(validation,data.validation);
+    cursor=data.cursor; updateTime=data.updated_at;
+    byId("name").textContent=data.name;
+    byId("connection").textContent="实时连接"; byId("lamp").className="ok";
+    requestOK=true;
+    if (reset || data.train.length || data.validation.length) { setCards(); draw(); }
+  } catch (error) {
+    requestOK=false;
+    byId("connection").textContent="连接中断，重试中"; byId("lamp").className="error";
+  } finally {
+    clearTimeout(timeout); updateFreshness(); setTimeout(poll,3000);
+  }
+}
+poll();
+</script>
+</body>
+</html>

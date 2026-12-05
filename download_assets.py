@@ -1,4 +1,4 @@
-"""Download the pinned, original TinyStories release using the local Python network settings."""
+"""Download the pinned corpus, training configuration, tokenizer and official comparison weights."""
 
 from concurrent.futures import ThreadPoolExecutor
 import argparse
@@ -11,33 +11,28 @@ import httpx
 
 
 ROOT = Path(__file__).resolve().parent / "assets"
-MODEL_REV = "52dabea9997faf578489d619249616926e54ed18"
+CONFIG_REV = "52dabea9997faf578489d619249616926e54ed18"
+REFERENCE_REV = "f9cb5b1e9f9664843c179b9f7115d610c6df1be0"
 DATA_REV = "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64"
 ENDPOINTS = ("https://huggingface.co", "https://hf-mirror.com")
-SOURCE_HASHES = {
-    "model/config.json": "a35a45b75a087a859ba85369a7721a229813810c6c8059641fe753e7b53aeed1",
-    "model/tokenizer.json": "f6ed3d307010c244c22aeffbde05f419cf277c23e64cf98b673cac5449cfeff5",
-    "model/tokenizer_config.json": "3d76da0fd37493fbfcd3f0fa9757753d31f92e1779ebd9130809b45546a60261",
-    "model/special_tokens_map.json": "98412137ae43c77f8af52eb51b19c3536d3242cb55339167d841005fa94a23b7",
-    "model/vocab.json": "3ba3c3109ff33976c4bd966589c11ee14fcaa1f4c9e5e154c2ed7f99d80709e7",
-    "model/merges.txt": "1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5",
-    "model/pytorch_model.bin": "8ddd260f51b439744c8cc785b5516327d4bf32e31ccbfa9009bfadf12557fcf5",
-    "data/TinyStories-train.txt": "c5cf5e22ff13614e830afbe61a99fbcbe8bcb7dd72252b989fa1117a368d401f",
-    "data/TinyStories-valid.txt": "94e431816c4cce81ff71e4408ff8d3bda9a42e8d2663986697c3954288cb38b4",
-}
-SIZES = {
-    "model/config.json": 1161, "model/tokenizer.json": 2107652,
-    "model/tokenizer_config.json": 722, "model/special_tokens_map.json": 438,
-    "model/vocab.json": 798156, "model/merges.txt": 456318, "model/pytorch_model.bin": 241547069,
-    "data/TinyStories-train.txt": 1924281556, "data/TinyStories-valid.txt": 19447282,
+TOKENIZER = (2107652, "f6ed3d307010c244c22aeffbde05f419cf277c23e64cf98b673cac5449cfeff5")
+FILES = {
+    "model/config.json": (1161, "a35a45b75a087a859ba85369a7721a229813810c6c8059641fe753e7b53aeed1"),
+    "model/tokenizer.json": TOKENIZER,
+    "model_2layers_33m/config.json": (1080, "41f0a4379377483f1577e52137bcc1acdae5677b1cc50b8a4e85f26dad50ee91"),
+    "model_2layers_33m/tokenizer.json": TOKENIZER,
+    "model_2layers_33m/pytorch_model.bin": (323394263, "b75ab0c9fbac45c194f14751616514c86dea23dd380891f5135a3adb664bbb43"),
+    "data/TinyStories-train.txt": (1924281556, "c5cf5e22ff13614e830afbe61a99fbcbe8bcb7dd72252b989fa1117a368d401f"),
+    "data/TinyStories-valid.txt": (19447282, "94e431816c4cce81ff71e4408ff8d3bda9a42e8d2663986697c3954288cb38b4"),
 }
 
 
 def verified(path, relative):
-    if not path.is_file() or path.stat().st_size != SIZES[relative]:
+    size, digest = FILES[relative]
+    if not path.is_file() or path.stat().st_size != size:
         return False
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest() == SOURCE_HASHES[relative]
+        return hashlib.file_digest(stream, "sha256").hexdigest() == digest
 
 
 def probe(endpoint, client):
@@ -71,7 +66,7 @@ def direct_download(client, url, relative):
     target = ROOT / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
-    size = SIZES[relative]
+    size = FILES[relative][0]
     with FileLock(str(part) + ".lock"):
         if verified(target, relative):
             return
@@ -110,12 +105,14 @@ def direct_download(client, url, relative):
 
 def fetch(args, client, missing):
     endpoints = (args.endpoint,) if args.endpoint else ENDPOINTS
-    if len(endpoints) > 1:
+    if len(endpoints) > 1 and not args.inference_only:
         with ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
             probes = list(pool.map(lambda endpoint: probe(endpoint, client), endpoints))
         endpoints = sorted(endpoints, key=dict(zip(endpoints, probes)).get)
     repos = [
-        ("roneneldan/TinyStories-28M", "model", MODEL_REV, "model"),
+        # These two small files define the tokenizer and initialization template for the trained model.
+        ("roneneldan/TinyStories-28M", "model", CONFIG_REV, "model"),
+        ("roneneldan/TinyStories-2Layers-33M", "model", REFERENCE_REV, "model_2layers_33m"),
         ("roneneldan/TinyStories", "dataset", DATA_REV, "data"),
     ]
     for repo, kind, rev, folder in repos:
@@ -155,8 +152,11 @@ def main():
     parser.add_argument("--direct", action="store_true", help="Skip the Hub client and use HTTP ranges")
     parser.add_argument("--no-proxy", action="store_true", help="Use direct HTTP with environment proxies disabled")
     parser.add_argument("--verify-only", action="store_true", help="Check all local files offline")
+    parser.add_argument("--inference-only", action="store_true",
+                        help="Prepare only the configuration and tokenizer needed with the release weights")
     args = parser.parse_args()
-    missing = [f for f in SOURCE_HASHES if not verified(ROOT/f, f)]
+    required = ("model/config.json", "model/tokenizer.json") if args.inference_only else FILES
+    missing = [f for f in required if not verified(ROOT/f, f)]
     if missing and args.verify_only:
         raise SystemExit("Missing or invalid: " + ", ".join(missing))
     if missing:
@@ -164,7 +164,7 @@ def main():
         with httpx.Client(follow_redirects=True, trust_env=not args.no_proxy, timeout=30,
                           headers={"Accept-Encoding": "identity"}) as client:
             fetch(args, client, missing)
-    print(f"Verified all {len(SOURCE_HASHES)} pinned TinyStories files.", flush=True)
+    print(f"Verified all {len(required)} requested TinyStories files.", flush=True)
 
 
 if __name__ == "__main__":

@@ -2,4 +2,3 @@
 *.py text eol=lf
 *.md text eol=lf
 *.csv text eol=lf
-results/validation.svg text eol=lf -diff linguist-generated=true

@@ -1,3 +1,0 @@
-checkpoint,epoch,step,training_targets,validation_targets,val_nll,val_ppl
-official_pretrained,,,,262143,1.52319468325509,4.586855363345312
-epoch_eval,1,35963,463833311,262143,1.6184518376167183,5.045273364733136
