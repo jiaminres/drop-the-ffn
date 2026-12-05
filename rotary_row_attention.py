@@ -2,6 +2,8 @@
 
 import torch
 from torch import nn
+from torch.nn import functional as F
+from torch.nn.attention import SDPBackend, sdpa_kernel
 from transformers import AutoModelForCausalLM
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask
@@ -30,8 +32,9 @@ class RotaryRowAttention(nn.Module):
         super().__init__()
         self.attention = attention
         self.attention_type = attention.attention_type
+        self.backend = "online"
 
-    def forward(self, hidden, angles, mask, cache):
+    def forward(self, hidden, angles, mask, cache, output_attentions=True):
         attn = self.attention
         query = attn._split_heads(attn.q_proj(hidden), attn.num_heads, attn.head_dim)
         key = attn._split_heads(attn.k_proj(hidden), attn.num_heads, attn.head_dim)
@@ -40,10 +43,23 @@ class RotaryRowAttention(nn.Module):
         key = rotate_pairs(key, *angles)
         if cache is not None:
             key, value = cache.update(key, value, attn.layer_id)
-        # Preserve GPT-Neo's original logit scale, global causal mask and dropout.
-        output, weights = attn._attn(query, key, value, mask)
+        if (self.backend == "online" and not output_attentions and mask is None and cache is None
+                and self.attention_type == "global" and query.is_cuda
+                and query.dtype in (torch.bfloat16, torch.float16)):
+            # GPT-Neo's logits are unscaled. Only allow tiled kernels so neither pass
+            # stores a per-head sequence-by-sequence score or probability tensor.
+            with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION,
+                              SDPBackend.CUDNN_ATTENTION]):
+                output = F.scaled_dot_product_attention(
+                    query, key, value, scale=1.0, is_causal=True,
+                    dropout_p=attn.attn_dropout.p if self.training else 0.0,
+                )
+            weights = None
+        else:
+            # Includes explicit padding/bias masks and bottom-right-aligned cached decoding.
+            output, weights = attn._attn(query, key, value, mask)
         output = attn._merge_heads(output, attn.num_heads, attn.head_dim)
-        return attn.resid_dropout(attn.out_proj(output)), weights
+        return attn.resid_dropout(attn.out_proj(output)), weights if output_attentions else None
 
 
 class RotaryBlock(GradientCheckpointingLayer):
@@ -54,8 +70,8 @@ class RotaryBlock(GradientCheckpointingLayer):
         self.ln_2 = block.ln_2
         self.mlp = block.mlp
 
-    def forward(self, hidden, angles, mask, cache):
-        attention, weights = self.attn(self.ln_1(hidden), angles, mask, cache)
+    def forward(self, hidden, angles, mask, cache, output_attentions=True):
+        attention, weights = self.attn(self.ln_1(hidden), angles, mask, cache, output_attentions)
         hidden = hidden + attention
         return hidden + self.mlp(self.ln_2(hidden)), weights
 
@@ -104,8 +120,12 @@ class RotaryBackbone(nn.Module):
         position_ids = position_ids.reshape(-1, hidden.shape[1])
         # Cache order and the caller's mask determine visibility. A gap in
         # explicit rotary position IDs does not start a new attention window.
-        mask = create_causal_mask(config=self.config, inputs_embeds=hidden, attention_mask=attention_mask,
-                                  past_key_values=past_key_values)
+        # Both paths implement plain causal attention internally. Packed training
+        # needs no dense mask allocation; special masks and caches retain HF's semantics.
+        mask = None
+        if attention_mask is not None or past_key_values is not None:
+            mask = create_causal_mask(config=self.config, inputs_embeds=hidden, attention_mask=attention_mask,
+                                      past_key_values=past_key_values)
         angles = rotary_angles(position_ids, self.config.hidden_size // self.config.num_heads)
         output_hidden_states = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         output_attentions = self.config.output_attentions if output_attentions is None else output_attentions
@@ -114,7 +134,7 @@ class RotaryBackbone(nn.Module):
         for block in self.h:
             if states is not None:
                 states.append(hidden)
-            hidden, weights = block(hidden, angles, mask, past_key_values)
+            hidden, weights = block(hidden, angles, mask, past_key_values, output_attentions)
             if attentions is not None:
                 attentions.append(weights)
         hidden = self.ln_f(hidden)

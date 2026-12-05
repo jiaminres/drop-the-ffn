@@ -34,6 +34,16 @@
     .value { font: 500 clamp(22px,3.5vw,43px)/1.22 "IBM Plex Mono", Consolas, monospace;
              margin: 7px 0 4px; letter-spacing: -.055em; }
     .detail { min-height: 16px; font-size: 12px; color: var(--muted); }
+    .controls { display: flex; justify-content: space-between; align-items: center; gap: 14px;
+                padding: 15px clamp(12px,2.2vw,31px); margin: -12px 0 24px; border: 1px solid var(--border); border-radius: 13px; background: white; }
+    #worker-state { font-size: 16px; font-weight: 600; }
+    #worker-detail, #control-note { margin-top: 3px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    #control-note.error { color: #973e25; }
+    .actions { display: flex; gap: 8px; flex-shrink: 0; }
+    .actions button { min-height: 44px; padding: 8px 14px; border-radius: 7px; font-weight: 600; font-size: 14px; }
+    #pause-training { border: 1px solid #a85c32; color: #844122; background: #fff8f4; }
+    #resume-training { border: 1px solid var(--accent); color: white; background: var(--accent); }
+    .actions button:disabled { opacity: .4; cursor: default; }
     .chart-card { background: white; border: 1px solid var(--border); border-radius: 13px; padding: 22px clamp(10px,1.7vw,24px) 12px; }
     .plot-head { padding: 0 3px; }
     h2 { font-size: 19px; font-weight: 600; }
@@ -66,6 +76,9 @@
       .metric { padding: 11px 8px; }
       .value { font-size: clamp(18px,5.5vw,29px); }
       .label, .detail { font-size: 11px; }
+      .controls { flex-wrap: wrap; margin: 0 0 12px; padding: 12px; gap: 9px; }
+      .actions { width: 100%; }
+      .actions button { flex: 1; }
       .chart-card { padding-top: 14px; }
       .plot-head { flex-wrap: wrap; gap: 7px; }
       .legend { column-gap: 10px; }
@@ -92,6 +105,17 @@
     <div class="metric"><div class="label">训练步数</div><div class="value" id="step">—</div><div class="detail" id="interval">等待训练记录</div></div>
     <div class="metric"><div class="label">训练损失</div><div class="value" id="train">—</div><div class="detail">最近一条训练记录</div></div>
     <div class="metric"><div class="label">去重验证损失</div><div class="value" id="validation">—</div><div class="detail" id="val-step">等待验证记录</div></div>
+  </section>
+  <section class="controls" aria-label="训练控制">
+    <div>
+      <p id="worker-state" role="status">正在读取训练状态…</p>
+      <p id="worker-detail"></p>
+      <p id="control-note" role="status"></p>
+    </div>
+    <div class="actions">
+      <button type="button" id="pause-training" disabled>暂停训练</button>
+      <button type="button" id="resume-training" disabled>继续训练</button>
+    </div>
   </section>
   <section class="chart-card" aria-label="损失图表">
     <div class="plot-head">
@@ -298,6 +322,83 @@ document.querySelectorAll("[data-series]").forEach(b=>b.addEventListener("click"
   const k=b.dataset.series; shown[k]=!shown[k]; b.setAttribute("aria-pressed",String(shown[k])); hideTip(); draw();
 }));
 new ResizeObserver(draw).observe(plot);
+
+const workerLabels = {
+  running: "训练中", starting: "正在恢复训练", pausing: "正在暂停，请等待进程退出",
+  paused: "训练已退出，可切换挖矿", stopped: "训练已停止", error: "训练控制异常",
+  finished: "训练已完成", unavailable: "训练控制不可用"
+};
+let worker = null, controlNotice = "", controlPending = false, version = 0;
+
+function renderWorker() {
+  const state = worker?.state;
+  byId("worker-state").textContent = worker ? (workerLabels[state] || "训练状态未知") : "正在读取训练状态…";
+  byId("worker-detail").textContent = worker?.message || "";
+  const note = byId("control-note");
+  note.classList.toggle("error", Boolean(controlNotice));
+  note.textContent = controlNotice || (controlPending ? "正在提交请求…" : "");
+  byId("pause-training").disabled = controlPending || worker?.can_pause !== true;
+  byId("resume-training").disabled = controlPending || worker?.can_resume !== true;
+}
+
+async function pollWorker() {
+  const stamp = version;
+  if (!controlPending) {
+    try {
+      const res = await trainingRequest("/api/training");
+      if (!res.ok) throw new Error();
+      if (stamp === version) worker = res.data;
+    } catch {
+      if (stamp === version) worker = {state: "unavailable", message: "暂时无法读取训练状态，正在重试。"};
+    }
+    renderWorker();
+  }
+  setTimeout(pollWorker, 3000);
+}
+
+async function trainingRequest(url, options) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(url, {cache: "no-store", ...options, signal: controller.signal});
+    const data = await res.json();
+    return {ok: res.ok, data};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestControl(action) {
+  if (controlPending || worker?.["can_" + action] !== true) return;
+  version++;
+  controlPending = true;
+  controlNotice = "";
+  renderWorker();
+  try {
+    const res = await trainingRequest("/api/training/" + action, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: "{}"
+    });
+    const data = res.data;
+    if (!res.ok) {
+      controlNotice = data.error || data.message || "请求未成功，请核对训练状态。";
+      worker = {state: "unavailable", message: "正在重新核对训练状态。"};
+    } else {
+      worker = data;
+    }
+  } catch {
+    controlNotice = "请求结果未确认，请核对训练状态后再操作。";
+    worker = {state: "unavailable", message: "正在重新核对训练状态。"};
+  } finally {
+    controlPending = false;
+    renderWorker();
+  }
+}
+
+byId("pause-training").addEventListener("click", () => requestControl("pause"));
+byId("resume-training").addEventListener("click", () => requestControl("resume"));
+renderWorker();
+pollWorker();
 
 async function poll() {
   const controller = new AbortController();

@@ -1,6 +1,6 @@
 # Drop the FFN · A Column Attention Transformer for TinyStories
 
-[简体中文](README.zh-CN.md) · [Checkpoint and checksum](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-59000) · [Evaluation results (JSON)](results/comparison.json)
+[简体中文](README.zh-CN.md) · [Checkpoint and checksum](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-62500) · [Evaluation results (JSON)](results/comparison.json) · [CPU quick start](#try-the-checkpoint)
 
 This 107M-parameter causal language model replaces the feed-forward network in each of its eight Transformer blocks with **column attention**. After attention over token positions, each token uses its own activations to generate eight 256 × 256 matrices that mix channels.
 
@@ -8,20 +8,20 @@ This 107M-parameter causal language model replaces the feed-forward network in e
 
 ## TinyStories validation
 
-**Interim checkpoint at step 59,000 of an ongoing 20-epoch run.** The model had seen 762,772,121 next-token targets (about 1.64 epochs). The comparison uses the original authors’ closest publicly released base model by total parameter count, `TinyStories-2Layers-33M`. Counts include embeddings and count tied weights once. [Official checkpoint and revision](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
+**Interim checkpoint at step 62,500 of an ongoing 20-epoch run.** The model had seen 819,174,849 next-token targets (about 1.77 epochs). The comparison uses the original authors’ closest publicly released base model by total parameter count, `TinyStories-2Layers-33M`. Counts include embeddings and count tied weights once. [Official checkpoint and revision](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
 
 | Model | Total parameters | Validation NLL ↓ | Perplexity ↓ |
 | --- | ---: | ---: | ---: |
-| **Column Attention · 256 slots** | **107,279,872** | **1.42028** | **4.13828** |
-| Official TinyStories-2Layers-33M | 78,748,672 | 1.56311 | 4.77366 |
+| **Column Attention · 256 slots** | **107,279,872** | **1.41145** | **4.10189** |
+| Official TinyStories-2Layers-33M | 78,748,672 | 1.56327 | 4.77440 |
 
-Both scores use **the same 215,176 held-out targets**, 512-token blocks, microbatch 4, eager attention and BF16 autocast. The column-attention score comes from validation on an RTX 5090 at step 59,000. The official checkpoint was evaluated on CPU. The column-attention checkpoint has 36.2% more parameters. Depth, positional encoding and training histories also differ. This comparison measures next-token prediction on the selected stories.
+Both scores use **the same 215,176 held-out targets**, 512-token blocks, microbatch 4, eager attention and BF16 autocast. Both checkpoints were evaluated on the same RTX 5090 using the standalone scorer, including a fresh pass over the exported step-62,500 weights. The column-attention checkpoint has 36.2% more parameters. Depth, positional encoding and training histories also differ. This comparison measures next-token prediction on the selected stories.
 
 ### What was scored
 
 - **Data.** The training stream contains 2,119,489 complete stories. Validation uses the first 1,401 complete stories of the pinned original TinyStories validation file, encoded with the same 50,257-token vocabulary and an end-of-story token. [Dataset revision](https://huggingface.co/datasets/roneneldan/TinyStories/tree/f54c09fd23315a6f9c86f9dc80f725de7d8f9c64)
 - **Overlap.** Exactly 262 validation stories also appear in the training stream as identical token sequences. Their targets are masked at scoring time, preserving the packed inputs and context for both models. The remaining 1,139 stories contribute the 215,176 scored targets. Short stories share blocks and long stories can span blocks. [Story packing](story_packing.py) · [Evaluation code](story_validation.py)
-- **Metrics.** NLL is the sum of negative log probabilities of the scored next tokens divided by their count, in natural logarithms. Perplexity is `exp(NLL)`. The JSON record includes weight, tokenizer, data and mask hashes. [Comparison record](results/comparison.json)
+- **Metrics.** NLL is the sum of negative log probabilities of the scored next tokens divided by their count, in natural logarithms. Perplexity is `exp(NLL)`. The JSON record includes weight, tokenizer, data and mask hashes. The CSV contains the run's GPU validation events through step 62,000 and a separate release evaluation at 62,500. [Comparison record](results/comparison.json) · [Validation history (CSV)](results/validation-history.csv) · [Earlier CPU comparisons, including the four-layer baseline](https://huggingface.co/datasets/roneneldan/TinyStories/discussions/28)
 
 ## Why weight storage and bandwidth matter
 
@@ -41,35 +41,56 @@ The residual width is 512. All eight layers use global causal row attention with
 
 The Q/K/V/output projections are learned weights. The mixing coefficients in `A` are generated anew at each position. At fixed channel width, column scoring costs **O(n)** in sequence length and uses `n × 8 × 256² × 54` multiply–accumulates per layer. Global row attention still has quadratic score computation in `n`. The BF16 Triton training kernel tiles channel scores on chip and recomputes Q during backward. [Column mixer](channel_mixer.py) · [Triton kernel](channel_attention_triton.py) · [Rotary row attention](rotary_row_attention.py)
 
+Starting with update 58,061, all eight row-attention layers in packed BF16 GPU training use PyTorch fused SDPA with online softmax. They apply RoPE, keep GPT-Neo's unscaled causal logits (`scale=1.0`), and recompute score tiles during backward. This avoids storing a full sequence-by-sequence probability matrix per head. The fixed validation protocol still uses eager attention in both axes. Run `python verify_wide_model.py --cuda-row` to compare outputs, gradients, runtime and peak memory on your GPU. [Row-attention verification](verify_wide_model.py)
+
 ## Try the checkpoint
 
-Use Python 3.12 and install the dependencies below. Download **column-attention-256-step-59000.pt** into the repository root from the release. The inference download command fetches the tokenizer and model configuration. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-59000/column-attention-256-step-59000.pt)
+Use Python 3.12 and install the dependencies below. Download **column-attention-256-step-62500.pt** into the repository root from the release. The release contains BF16 inference weights and model metadata. The inference download command fetches the tokenizer and model configuration. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/column-attention-256-step-62500.pt)
 
 ```shell
 python -m pip install -r requirements.txt
 python download_assets.py --inference-only
-python generate_story.py --checkpoint column-attention-256-step-59000.pt --device cpu --prompt "One day, a little bird found a red ribbon." --max-new-tokens 160 --out runs/story.json
+python generate_story.py --checkpoint column-attention-256-step-62500.pt --device cpu --prompt "One day, a little bird found a red ribbon." --max-new-tokens 256 --out runs/story.json
+python -c "import json; print(json.load(open('runs/story.json', encoding='utf-8'))['stories'][0]['full_text'])"
 ```
+
+The published checkpoint ended this greedy CPU continuation by emitting the end-of-story token. The record includes the full prompt, output and decoding settings. [Recorded example](results/generation-example.json)
+
+Earlier weights are available for comparison. [Step 53,500](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-53500) · [Step 59,000](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-59000)
+
+In PowerShell, `Get-FileHash column-attention-256-step-62500.pt -Algorithm SHA256` prints the download's SHA-256. On Linux, use `sha256sum column-attention-256-step-62500.pt`. Compare it with the published digest. [SHA256SUMS.txt](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/SHA256SUMS.txt)
 
 ## Reproduce both validation scores
 
-Download the pinned corpus and official baseline, encode the data, then run each evaluation on the device used for its reported score. The column-attention command requires a BF16-capable CUDA GPU.
+Download the pinned corpus and official baseline, encode the data, then score both models on a BF16-capable CUDA GPU. The table reports measurements on an RTX 5090. Both commands also support `--device cpu` for a CPU comparison.
 
 ```shell
 python download_assets.py
 python prepare_data.py
-python story_validation.py --official --device cpu --precision bf16 --threads 8 --micro-batch 4 --out runs/official-score.json
-python story_validation.py --checkpoint column-attention-256-step-59000.pt --device cuda --precision bf16 --threads 8 --micro-batch 4 --out runs/column-score.json
+python story_validation.py --official --device cuda --precision bf16 --threads 8 --micro-batch 4 --out runs/official-score.json
+python story_validation.py --checkpoint column-attention-256-step-62500.pt --device cuda --precision bf16 --threads 8 --micro-batch 4 --out runs/column-score.json
 ```
+
+When loading the pinned official checkpoint, Transformers may report `attention.bias` and `attention.masked_bias` as unexpected buffers. We verified that its rebuilt causal masks match the saved masks and that all learned weights loaded.
 
 ## Train from scratch
 
-The reported run uses an RTX 5090 with CUDA BF16, Triton column attention, CPU AdamW with FP32 master weights and moments, and seed 42. The learning rate warms to 0.0003 over 500 updates and then stays constant. The effective batch was 32 through update 58,444, with microbatch 8 for the first 250 updates and 32 thereafter. Starting at update 58,445, each update uses one microbatch of 40 packed sequences. The command below starts a fresh run at 32 sequences per update. [Trainer](train_full_epochs.py)
+The reported run uses an RTX 5090 with CUDA BF16, Triton column attention, CPU AdamW with FP32 master weights and moments, and seed 42. The learning rate warms to 0.0003 over 500 updates and then stays constant. Through update 58,444 the effective batch was 32 packed sequences. The microbatch was 8 for the first 250 updates and 32 for the rest of that period. Starting at update 58,445, one forward/backward pass processes 40 sequences per update. After preparing the data above, the example below starts a fresh run at 40/40. After an ordinary interruption, resume from a full local training checkpoint with `python train_full_epochs.py --resume` in the same run directory to inherit its saved batch sizes. If you paused the run on the dashboard, click **继续训练 (Resume)** there to clear the pause request and reload the checkpoint. The release download supports inference and evaluation. Training resumption also requires the optimizer state and data cursor saved by the trainer. [Trainer](train_full_epochs.py)
 
 ```shell
-python train_full_epochs.py --cpu-optimizer --max-epochs 20 --micro-batch 32 --batch-sequences 32
+python train_full_epochs.py --cpu-optimizer --max-epochs 20 --micro-batch 40 --batch-sequences 40
+```
+
+With 512-token blocks, online row attention and CPU AdamW on our RTX 5090, PyTorch recorded a per-step peak of 16.64 GiB at microbatch 32 (step 58,440) and 20.74 GiB at microbatch 40 (step 58,450). These are tensor allocations measured by `torch.cuda.max_memory_allocated()`. The CUDA context and PyTorch's allocator cache also occupy board memory.
+
+Use the following command to export inference weights from a full local training checkpoint.
+
+```shell
+python export_checkpoint.py --checkpoint runs/dynamic_global54_sharedv_256_rope_story20/checkpoint.pt --out column-attention-local.pt
 ```
 
 GPU training was tested with PyTorch 2.11.0+cu130 and triton-windows 3.7.0.post26. For that environment, install the CUDA wheel from `https://download.pytorch.org/whl/cu130` and install `triton-windows==3.7.0.post26`. For model checks use `python verify_wide_model.py` (CPU) or `python verify_wide_model.py --cuda-mixer` (CUDA). Use `python live_loss.py` to view training on port 8765.
+
+For pause and resume controls on the same Wi-Fi, start the dashboard with `--trainer-python <path-to-training-python>` and open `http://<computer-LAN-IP>:8765/` on your phone. Anyone who can reach that address can control training. A pause saves the model, optimizer and RNG state at a safe training boundary and exits the training process. Once the dashboard confirms the pause, the GPU is available for other work. Resume reloads the same checkpoint.
 
 Project code is licensed under [Apache-2.0](LICENSE). TinyStories was created by Ronen Eldan and Yuanzhi Li. [TinyStories paper](https://arxiv.org/abs/2305.07759) · [Upstream dataset](https://huggingface.co/datasets/roneneldan/TinyStories)

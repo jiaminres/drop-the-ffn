@@ -1,0 +1,25 @@
+{
+  "checkpoint": "column-attention-256-step-62500.pt",
+  "step": 62500,
+  "settings": {
+    "decoding": "greedy",
+    "do_sample": false,
+    "num_beams": 1,
+    "use_cache": true,
+    "max_new_tokens": 256,
+    "eos_token_id": 50256,
+    "pad_token_id": 50256,
+    "device": "cpu",
+    "threads": 4,
+    "dtype": "torch.float32",
+    "torch_version": "2.11.0+cu130",
+    "transformers_version": "5.10.2",
+    "tokenizer_sha256": "f6ed3d307010c244c22aeffbde05f419cf277c23e64cf98b673cac5449cfeff5"
+  },
+  "prompt": "One day, a little bird found a red ribbon.",
+  "continuation": " The bird liked the ribbon very much. It was a very pretty ribbon. The bird wanted to show the ribbon to its friends.\nThe bird flew to its friends and said, \"Look at my red ribbon! I found it in the park.\" The friends looked at the ribbon and said, \"Wow, that is a nice ribbon! Can we play with it?\"\nThe bird said, \"Yes, let's play with the ribbon!\" They all played with the ribbon and had lots of fun. They took turns holding the ribbon and making it into a bow.\nAfter playing, the bird and its friends were tired. They sat under a big tree and ate some yummy snacks. They were happy to share the red ribbon with their friends.\nThe bird and its friends played with the ribbon all day long. They were very happy to have each other as friends. And they all knew that they would always have fun playing with the red ribbon.",
+  "prompt_tokens": 11,
+  "continuation_tokens": 192,
+  "generated_tokens": 193,
+  "stop_reason": "eos"
+}

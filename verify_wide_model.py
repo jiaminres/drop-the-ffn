@@ -1,12 +1,15 @@
-"""Verify the production 256-slot RoPE model on CPU or its fused mixer alone on CUDA."""
+"""Verify the 256-slot RoPE model on CPU, or compare its fused attention operators on CUDA."""
 
 import argparse
 from pathlib import Path
+from statistics import median
 
 import torch
+from transformers import GPTNeoConfig
+from transformers.models.gpt_neo.modeling_gpt_neo import GPTNeoSelfAttention
 
 from channel_mixer import ChannelMixer
-from rotary_row_attention import rotary_angles
+from rotary_row_attention import RotaryRowAttention, rotary_angles
 from train_experiment import build_model
 
 
@@ -18,7 +21,7 @@ def check_row_masks(model):
     hidden = torch.randn(1, length, 512)
     angles = rotary_angles(positions, 32)
     for block in model.transformer.h:
-        _, weights = block.attn(hidden, angles, None, None)
+        _, weights = block.attn(hidden, angles, None, None, output_attentions=True)
         assert (weights[0, :, -1, 0] > 0).all(), "row attention still has a local window"
         assert weights.triu(1).count_nonzero() == 0, "row attention can see future tokens"
 
@@ -62,6 +65,11 @@ def check_cache(model):
     padded = model(ids, attention_mask=padded_mask, use_cache=False).logits[1, 2:]
     unpadded = model(ids[1:2, 2:], use_cache=False).logits[0]
     torch.testing.assert_close(padded, unpadded, atol=2e-5, rtol=2e-5)
+    custom_mask = torch.zeros(1, 1, 6, 6).masked_fill(future, -torch.inf)
+    custom_mask[:, :, 2:, 1] = -torch.inf
+    custom = model(ids, attention_mask=custom_mask, use_cache=False, output_attentions=True)
+    assert custom.attentions[0][:, :, 2:, 1].count_nonzero() == 0
+    torch.testing.assert_close(model(ids, attention_mask=custom_mask, use_cache=False).logits, custom.logits)
     generation = dict(attention_mask=padded_mask, max_new_tokens=3, do_sample=False,
                       pad_token_id=model.config.eos_token_id)
     torch.testing.assert_close(model.generate(ids, use_cache=False, **generation),
@@ -117,14 +125,119 @@ def verify_cuda_mixer():
     print("CUDA passed: 256-slot output, hidden and all four projection gradients, saved vs recomputed Q")
 
 
+def row_step(row, hidden, angles, upstream, mask):
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        output, _ = row(hidden, angles, mask, None, output_attentions=False)
+    grads = torch.autograd.grad(output, (hidden, *row.parameters()), upstream)
+    return output.detach(), grads
+
+
+def check_cuda_row_gradients(row):
+    hidden = torch.randn(2, 79, 512, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    angles = rotary_angles(torch.arange(79, device="cuda")[None, :], 32)
+    upstream = torch.randn_like(hidden)
+    # Legacy training used the transformer's additive causal mask as well as GPT-Neo's internal bias.
+    mask = (~torch.ones(79, 79, device="cuda", dtype=torch.bool).tril()).to(hidden.dtype)
+    mask = mask.mul_(torch.finfo(hidden.dtype).min)[None, None]
+    names = ("output", "hidden", *dict(row.named_parameters()))
+    for backend in ("eager", "online"):
+        row.backend = backend
+        saved_shapes = []
+
+        def pack(tensor):
+            saved_shapes.append(tuple(tensor.shape))
+            return tensor.detach()
+
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda x: x):
+            output, grads = row_step(row, hidden, angles, upstream, mask if backend == "eager" else None)
+        saved_scores = any(shape[-2:] == (79, 79) and torch.Size(shape).numel() >= 2 * 16 * 79**2
+                           for shape in saved_shapes)
+        assert saved_scores == (backend == "eager"), (backend, saved_shapes)
+        results = [value.float() for value in (output, *grads)]
+        if backend == "eager":
+            reference = results
+        else:
+            for name, value, expected in zip(names, results, reference):
+                error = (value - expected).norm() / expected.norm().clamp_min(1e-8)
+                assert error < 0.03, (name, error.item())
+                print(f"{name}: relative L2 error {error.item():.6g}")
+
+    # Check the executed backward node even on installations with several SDPA backends installed.
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        output, _ = row(hidden, angles, None, None, output_attentions=False)
+    pending = [output.grad_fn]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if node is not None and node not in seen:
+            seen.add(node)
+            pending.extend(child for child, _ in node.next_functions)
+    kernels = [node.name() for node in seen if "attention" in node.name().lower()]
+    assert any(any(tag in name.lower() for tag in ("flash", "efficient", "cudnn")) for name in kernels), kernels
+    print("Fused row autograd node:", ", ".join(kernels))
+
+
+def benchmark_cuda_row(row):
+    # Keep batch 32 to reproduce the original row benchmark, including projections and RoPE.
+    batch, length, width = 32, 512, 512
+    hidden = torch.randn(batch, length, width, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    upstream = torch.randn_like(hidden)
+    angles = rotary_angles(torch.arange(length, device="cuda")[None, :], 32)
+    mask = torch.zeros(length, length, device="cuda", dtype=hidden.dtype)
+    mask.masked_fill_(torch.ones_like(mask, dtype=torch.bool).triu(1), torch.finfo(mask.dtype).min)
+    peaks = {}
+    print(f"Single BF16 training row, batch {batch}, heads 16, length {length}, head width 32")
+    for backend in ("eager", "online"):
+        row.backend = backend
+        row_mask = mask[None, None] if backend == "eager" else None
+        row_step(row, hidden, angles, upstream, row_mask)
+        torch.cuda.synchronize()
+        forward_times, backward_times = [], []
+        forward_peaks, overall_peaks = [], []
+        for _ in range(5):
+            start, middle, end = (torch.cuda.Event(enable_timing=True) for _ in range(3))
+            base = torch.cuda.memory_allocated()
+            torch.cuda.reset_peak_memory_stats()
+            start.record()
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                output, weights = row(hidden, angles, row_mask, None, output_attentions=False)
+            del weights
+            middle.record()
+            forward_peak = torch.cuda.max_memory_allocated() - base
+            grads = torch.autograd.grad(output, (hidden, *row.parameters()), upstream)
+            end.record()
+            end.synchronize()
+            forward_times.append(start.elapsed_time(middle))
+            backward_times.append(middle.elapsed_time(end))
+            forward_peaks.append(forward_peak)
+            overall_peaks.append(torch.cuda.max_memory_allocated() - base)
+            del grads, output
+        peaks[backend] = max(overall_peaks)
+        print(f"{backend}: median forward {median(forward_times):.3f} ms, backward {median(backward_times):.3f} ms,"
+              f" incremental forward peak {max(forward_peaks)/2**20:.1f} MiB,"
+              f" incremental training peak {peaks[backend]/2**20:.1f} MiB")
+    assert peaks["online"] < peaks["eager"], peaks
+
+
+def verify_cuda_row(model_dir):
+    config = GPTNeoConfig.from_pretrained(model_dir, local_files_only=True)
+    row = RotaryRowAttention(GPTNeoSelfAttention(config, "global", layer_id=0)).to("cuda", torch.bfloat16)
+    check_cuda_row_gradients(row)
+    benchmark_cuda_row(row)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=Path("assets/model"))
-    parser.add_argument("--cuda-mixer", action="store_true", help="Test only the 256-slot CUDA mixer")
+    cuda = parser.add_mutually_exclusive_group()
+    cuda.add_argument("--cuda-mixer", action="store_true", help="Test only the 256-slot CUDA mixer")
+    cuda.add_argument("--cuda-row", action="store_true", help="Check and benchmark one CUDA training row")
     args = parser.parse_args()
     torch.manual_seed(53)
     torch.set_num_threads(2)
     if args.cuda_mixer:
         verify_cuda_mixer()
+    elif args.cuda_row:
+        verify_cuda_row(args.model_dir)
     else:
         verify_model(args.model_dir)

@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from transformers import AutoModelForCausalLM
 
 from channel_mixer import ChannelMixer
+from rotary_row_attention import RotaryRowAttention
 from download_assets import FILES, REFERENCE_REV, TOKENIZER, verified
 from train_experiment import WIDE_ROPE, build_model, durable_json
 from story_packing import EOS_ID, IGNORE_INDEX, StoryBlocks
@@ -168,9 +169,9 @@ def main():
                     epochs_completed=payload["progress"].get("epochs_completed"))
         del payload
         # Use the same arithmetic as the training run's periodic validation.
-        for mixer in model.modules():
-            if isinstance(mixer, ChannelMixer):
-                mixer.backend = "eager"
+        for module in model.modules():
+            if isinstance(module, (ChannelMixer, RotaryRowAttention)):
+                module.backend = "eager"
     info.update(parameters=sum(p.numel() for p in model.parameters()), weight_dtype=str(model.dtype))
     data = StoryBlocks(a.val_data, 512, 1701)
     overlap = prepare_validation_overlap(a.train_data, data)
