@@ -1,6 +1,6 @@
 # 放弃静态 FFN · 用列注意力训练 TinyStories 语言模型
 
-[English](README.md) · [下载权重与校验值](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-53500) · [评测结果 JSON](results/comparison.json)
+[English](README.md) · [下载权重与校验值](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-59000) · [评测结果 JSON](results/comparison.json)
 
 这是一个 1.07 亿参数的自回归语言模型。它保留跨 token 的序列注意力，用**列注意力**替换全部八个 Transformer 块的 FFN。每个 token 根据自己的激活生成八张 256 × 256 的动态权重矩阵，重新组合通道。
 
@@ -8,14 +8,14 @@
 
 ## TinyStories 验证结果
 
-**本次发布为训练中途的第 53,500 步检查点**，累计训练 689,994,248 个下一 token 预测目标，约合 1.49 轮，计划训练 20 轮。对照选用 TinyStories 原作者公开的基础版中总参数量最接近的 `TinyStories-2Layers-33M`。参数统计包含嵌入，共享权重只计一次。[官方权重及固定版本](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
+**本次发布为训练中途的第 59,000 步检查点**，累计训练 762,772,121 个下一 token 预测目标，约合 1.64 轮，计划训练 20 轮。对照选用 TinyStories 原作者公开的基础版中总参数量最接近的 `TinyStories-2Layers-33M`。参数统计包含嵌入，共享权重只计一次。[官方权重及固定版本](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
 
 | 模型 | 总参数量 | 验证损失 NLL ↓ | 困惑度 PPL ↓ |
 | --- | ---: | ---: | ---: |
-| **列注意力 · 256 槽** | **107,279,872** | **1.44531** | **4.24316** |
+| **列注意力 · 256 槽** | **107,279,872** | **1.42028** | **4.13828** |
 | 官方 TinyStories-2Layers-33M | 78,748,672 | 1.56311 | 4.77366 |
 
-表中两行都是本项目在**相同的 215,176 个验证目标**上的实测。两者统一使用 CPU BF16 自动混合精度、eager、512-token 上下文和微批 4。列注意力模型总参数多 36.2%，两者的深度、位置编码及训练历史也有差异。本表衡量的是这批故事上的下一 token 预测表现。
+两个模型均在**相同的 215,176 个验证目标**上计分，使用 512-token 上下文、微批 4、eager 注意力和 BF16 自动混合精度。列注意力模型的分数来自第 59,000 步在 RTX 5090 上的验证，官方权重的分数来自 CPU 复测。列注意力模型总参数多 36.2%，两者的深度、位置编码及训练历史也有差异。本表衡量的是这批故事上的下一 token 预测表现。
 
 ### 评测口径
 
@@ -43,28 +43,28 @@ Q、K、V 和输出投影是学习得到的参数。矩阵 `A` 的混合系数�
 
 ## 下载权重并续写
 
-使用 Python 3.12，将发布文件 **column-attention-256-step-53500.pt** 下载到仓库根目录。以下下载命令只取推理需要的分词器和配置。[下载模型权重](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-53500/column-attention-256-step-53500.pt)
+使用 Python 3.12，将发布文件 **column-attention-256-step-59000.pt** 下载到仓库根目录。以下下载命令只取推理需要的分词器和配置。[下载模型权重](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-59000/column-attention-256-step-59000.pt)
 
 ```shell
 python -m pip install -r requirements.txt
 python download_assets.py --inference-only
-python generate_story.py --checkpoint column-attention-256-step-53500.pt --device cpu --prompt "One day, a little bird found a red ribbon." --max-new-tokens 160 --out runs/story.json
+python generate_story.py --checkpoint column-attention-256-step-59000.pt --device cpu --prompt "One day, a little bird found a red ribbon." --max-new-tokens 160 --out runs/story.json
 ```
 
 ## 复现两行验证分数
 
-下载固定版本的原始语料和官方对照权重，编码后分别运行两次评测。列注意力的 CPU 验证用时可能比官方对照更长。
+下载固定版本的语料和官方对照权重，编码后在各自行所用的设备上评测。列注意力模型对应的命令需要一块支持 BF16 的 CUDA 显卡。
 
 ```shell
 python download_assets.py
 python prepare_data.py
 python story_validation.py --official --device cpu --precision bf16 --threads 8 --micro-batch 4 --out runs/official-score.json
-python story_validation.py --checkpoint column-attention-256-step-53500.pt --device cpu --precision bf16 --threads 8 --micro-batch 4 --out runs/column-score.json
+python story_validation.py --checkpoint column-attention-256-step-59000.pt --device cuda --precision bf16 --threads 8 --micro-batch 4 --out runs/column-score.json
 ```
 
 ## 从零训练
 
-这次训练使用 RTX 5090、CUDA BF16、Triton 列注意力和 CPU AdamW，主权重与两份动量均为 FP32。随机种子 42，每次更新 32 条打包序列。学习率在前 500 步升至 0.0003，之后保持恒定。实际运行前 250 步微批为 8，之后为 32。以下命令从第一步使用微批 32。从完整训练断点续训时，在相同目录追加 `--resume`。[训练器](train_full_epochs.py)
+这次训练使用 RTX 5090、CUDA BF16、Triton 列注意力和 CPU AdamW，主权重与两份动量均为 FP32。随机种子为 42，学习率在前 500 步升至 0.0003，之后保持恒定。截至第 58,444 步，每次更新使用 32 条打包序列，其中前 250 步的微批为 8，此后为 32。从第 58,445 步起，每次更新使用一个含 40 条序列的微批。以下命令从零启动，每次更新使用 32 条序列。[训练器](train_full_epochs.py)
 
 ```shell
 python train_full_epochs.py --cpu-optimizer --max-epochs 20 --micro-batch 32 --batch-sequences 32

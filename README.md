@@ -1,6 +1,6 @@
 # Drop the FFN · A Column Attention Transformer for TinyStories
 
-[简体中文](README.zh-CN.md) · [Checkpoint and checksum](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-53500) · [Evaluation results (JSON)](results/comparison.json)
+[简体中文](README.zh-CN.md) · [Checkpoint and checksum](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-59000) · [Evaluation results (JSON)](results/comparison.json)
 
 This 107M-parameter causal language model replaces the feed-forward network in each of its eight Transformer blocks with **column attention**. After attention over token positions, each token uses its own activations to generate eight 256 × 256 matrices that mix channels.
 
@@ -8,14 +8,14 @@ This 107M-parameter causal language model replaces the feed-forward network in e
 
 ## TinyStories validation
 
-**Interim checkpoint at step 53,500 of an ongoing 20-epoch run.** The model had seen 689,994,248 next-token targets (about 1.49 epochs). The comparison uses the original authors’ closest publicly released base model by total parameter count, `TinyStories-2Layers-33M`. Counts include embeddings and count tied weights once. [Official checkpoint and revision](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
+**Interim checkpoint at step 59,000 of an ongoing 20-epoch run.** The model had seen 762,772,121 next-token targets (about 1.64 epochs). The comparison uses the original authors’ closest publicly released base model by total parameter count, `TinyStories-2Layers-33M`. Counts include embeddings and count tied weights once. [Official checkpoint and revision](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
 
 | Model | Total parameters | Validation NLL ↓ | Perplexity ↓ |
 | --- | ---: | ---: | ---: |
-| **Column Attention · 256 slots** | **107,279,872** | **1.44531** | **4.24316** |
+| **Column Attention · 256 slots** | **107,279,872** | **1.42028** | **4.13828** |
 | Official TinyStories-2Layers-33M | 78,748,672 | 1.56311 | 4.77366 |
 
-Both rows are project measurements on **215,176 identical held-out targets**, using CPU BF16 autocast, eager evaluation, 512-token blocks and microbatch 4. The column-attention checkpoint has 36.2% more parameters. Depth, positional encoding and training histories also differ. This comparison measures next-token prediction on the selected stories.
+Both scores use **the same 215,176 held-out targets**, 512-token blocks, microbatch 4, eager attention and BF16 autocast. The column-attention score comes from validation on an RTX 5090 at step 59,000. The official checkpoint was evaluated on CPU. The column-attention checkpoint has 36.2% more parameters. Depth, positional encoding and training histories also differ. This comparison measures next-token prediction on the selected stories.
 
 ### What was scored
 
@@ -43,28 +43,28 @@ The Q/K/V/output projections are learned weights. The mixing coefficients in `A`
 
 ## Try the checkpoint
 
-Use Python 3.12 and install the dependencies below. Download **column-attention-256-step-53500.pt** into the repository root from the release. The inference download command fetches the tokenizer and model configuration. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-53500/column-attention-256-step-53500.pt)
+Use Python 3.12 and install the dependencies below. Download **column-attention-256-step-59000.pt** into the repository root from the release. The inference download command fetches the tokenizer and model configuration. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-59000/column-attention-256-step-59000.pt)
 
 ```shell
 python -m pip install -r requirements.txt
 python download_assets.py --inference-only
-python generate_story.py --checkpoint column-attention-256-step-53500.pt --device cpu --prompt "One day, a little bird found a red ribbon." --max-new-tokens 160 --out runs/story.json
+python generate_story.py --checkpoint column-attention-256-step-59000.pt --device cpu --prompt "One day, a little bird found a red ribbon." --max-new-tokens 160 --out runs/story.json
 ```
 
 ## Reproduce both validation scores
 
-From the same checkout, download the pinned corpus and official baseline, encode the data, then run both evaluations. On CPU the column-attention pass can take longer than the baseline.
+Download the pinned corpus and official baseline, encode the data, then run each evaluation on the device used for its reported score. The column-attention command requires a BF16-capable CUDA GPU.
 
 ```shell
 python download_assets.py
 python prepare_data.py
 python story_validation.py --official --device cpu --precision bf16 --threads 8 --micro-batch 4 --out runs/official-score.json
-python story_validation.py --checkpoint column-attention-256-step-53500.pt --device cpu --precision bf16 --threads 8 --micro-batch 4 --out runs/column-score.json
+python story_validation.py --checkpoint column-attention-256-step-59000.pt --device cuda --precision bf16 --threads 8 --micro-batch 4 --out runs/column-score.json
 ```
 
 ## Train from scratch
 
-The reported run uses an RTX 5090 with CUDA BF16, Triton column attention, CPU AdamW with FP32 master weights and moments, seed 42 and 32 packed sequences per update. The learning rate warms to 0.0003 over 500 updates and then stays constant. The run used microbatch 8 for the first 250 updates and microbatch 32 thereafter. The command below starts with microbatch 32. Use `--resume` with the same run directory to resume from a full training checkpoint. [Trainer](train_full_epochs.py)
+The reported run uses an RTX 5090 with CUDA BF16, Triton column attention, CPU AdamW with FP32 master weights and moments, and seed 42. The learning rate warms to 0.0003 over 500 updates and then stays constant. The effective batch was 32 through update 58,444, with microbatch 8 for the first 250 updates and 32 thereafter. Starting at update 58,445, each update uses one microbatch of 40 packed sequences. The command below starts a fresh run at 32 sequences per update. [Trainer](train_full_epochs.py)
 
 ```shell
 python train_full_epochs.py --cpu-optimizer --max-epochs 20 --micro-batch 32 --batch-sequences 32
