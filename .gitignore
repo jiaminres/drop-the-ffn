@@ -1,5 +1,9 @@
-# Local datasets, upstream weights and generated training artifacts
-/assets/
+# Track only the small files needed by inference in a fresh clone.
+/assets/*
+!/assets/model/
+/assets/model/*
+!/assets/model/config.json
+!/assets/model/tokenizer.json
 /runs/
 /*.zip
 *.pt

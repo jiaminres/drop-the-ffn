@@ -45,11 +45,10 @@ Starting with update 58,061, all eight row-attention layers in packed BF16 GPU t
 
 ## Try the checkpoint
 
-Use Python 3.12 and install the dependencies below. Download **column-attention-256-step-62500.pt** into the repository root from the release. The release contains BF16 inference weights and model metadata. The inference download command fetches the tokenizer and model configuration. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/column-attention-256-step-62500.pt)
+Clone the repository and run the commands below from its root using Python 3.12. The clone includes the [model configuration](assets/model/config.json) and [tokenizer](assets/model/tokenizer.json) used by the checkpoint. Download **column-attention-256-step-62500.pt** from GitHub Releases into the same directory as this README. Once the dependencies and weights are installed, generation runs offline. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/column-attention-256-step-62500.pt) · [File origins](THIRD_PARTY_NOTICES.md)
 
 ```shell
 python -m pip install -r requirements.txt
-python download_assets.py --inference-only
 python generate_story.py --checkpoint column-attention-256-step-62500.pt --device cpu --prompt "One day, a little bird found a red ribbon." --max-new-tokens 256 --out runs/story.json
 python -c "import json; print(json.load(open('runs/story.json', encoding='utf-8'))['stories'][0]['full_text'])"
 ```

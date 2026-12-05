@@ -45,11 +45,10 @@ Q、K、V 和输出投影是学习得到的参数。矩阵 `A` 的混合系数�
 
 ## 下载权重并续写
 
-使用 Python 3.12，将发布文件 **column-attention-256-step-62500.pt** 下载到仓库根目录。发布文件包含 BF16 推理权重和模型元数据。以下下载命令只取推理需要的分词器和配置。[下载模型权重](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/column-attention-256-step-62500.pt)
+克隆仓库后，在仓库根目录用 Python 3.12 运行下面的命令。[模型配置](assets/model/config.json)和[分词器](assets/model/tokenizer.json)已经随仓库提供。另从 GitHub Releases 下载推理权重 **column-attention-256-step-62500.pt**，放在与本 README 同一级的目录。装好依赖、下载权重后即可离线续写。[下载模型权重](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/column-attention-256-step-62500.pt) · [文件来源](THIRD_PARTY_NOTICES.md)
 
 ```shell
 python -m pip install -r requirements.txt
-python download_assets.py --inference-only
 python generate_story.py --checkpoint column-attention-256-step-62500.pt --device cpu --prompt "One day, a little bird found a red ribbon." --max-new-tokens 256 --out runs/story.json
 python -c "import json; print(json.load(open('runs/story.json', encoding='utf-8'))['stories'][0]['full_text'])"
 ```

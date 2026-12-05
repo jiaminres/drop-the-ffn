@@ -2,3 +2,5 @@
 *.py text eol=lf
 *.md text eol=lf
 *.csv text eol=lf
+assets/model/config.json -text
+assets/model/tokenizer.json -text
