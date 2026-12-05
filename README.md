@@ -4,6 +4,12 @@
 
 This 107M-parameter language model replaces the static feed-forward network (FFN) in all eight Transformer blocks with **column attention**. Ordinary causal attention lets each token look back at earlier tokens. Column attention lets that token use its own activations to decide how to mix its 512 channels.
 
+## Why this project exists
+
+We want capable language models to run directly on personal computers and robots, with less reliance on cloud inference. A consumer GPU can have enough compute to run a model and still run out of memory for its weights. Moving weights from system RAM slows generation, and buying a GPU with more memory raises the cost of running a model locally.
+
+**If each token computes its own channel-mixing weights, can the model do more work per token and reach the same prediction quality with fewer parameters?** We start with TinyStories and measure how well the model predicts the next token in a story after replacing every FFN. If the design reaches comparable quality with fewer parameters, consumer GPUs training together would also have fewer gradient bytes to exchange over the network per update.
+
 ## Try the checkpoint
 
 Use Python 3.12. Clone this repository, then download **column-attention-256-step-62500.pt** into the directory containing this README. The repository includes the model configuration and tokenizer. Once the weights and Python packages are in place, you can generate a story offline on CPU. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/column-attention-256-step-62500.pt) · [Checksum](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/SHA256SUMS.txt)
@@ -61,8 +67,6 @@ The scorer defaults to BF16 mixed precision and processes four blocks of up to 5
 Each token splits its 512 channels into eight groups. Each group produces 256 queries. The full token supplies 256 shared keys and 256 scalar values. Each group computes `softmax(QKᵀ / √54)` and uses those weights to mix the values. The eight outputs are concatenated and projected back to 512 channels. [Column attention](channel_mixer.py)
 
 With `m` slots and the other dimensions fixed, the four projections have `35,712 × m` learned weights per layer. Scoring takes `8 × 54 × m²` multiply–accumulates per token. Doubling the slots doubles the projection weights and produces four times as many scores. At fixed channel width, column attention costs **O(n)** for a sequence of `n` tokens. Global row attention still scores pairs of token positions, with **O(n²)** cost. [Triton column kernel](channel_attention_triton.py) · [Row attention with RoPE](rotary_row_attention.py)
-
-Consumer GPUs can have enough compute for inference yet too little memory to hold all the weights. Transferring weights from system RAM slows generation. If extra computation per weight can deliver the same quality with fewer parameters, it could help local inference on PCs and robots, and reduce gradient traffic when training across machines. The next test is to measure memory, latency and communication at matched quality.
 
 During GPU training, the Triton column kernel computes scores in tiles and recomputes Q during the backward pass. Since step 58,061, row attention has used PyTorch’s fused SDPA with online softmax, which avoids keeping a full probability matrix for each head. [Kernel checks and benchmarks](verify_wide_model.py)
 
