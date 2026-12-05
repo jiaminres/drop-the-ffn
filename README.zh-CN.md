@@ -28,7 +28,7 @@ python generate_story.py --checkpoint column-attention-256-step-62500.pt --promp
 
 ## TinyStories 验证结果
 
-这份权重保存在第 62,500 步。当时模型累计预测了 819,174,849 个训练 token，相当于读过约 1.77 遍训练集，目标是训练 20 轮。我们在同一张 RTX 5090 上测了这份权重，以及官方公开的基础模型中总参数量最接近的一款。两项指标都是越低越好。[官方对照权重](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
+这份权重保存在第 62,500 步，相当于训练了 1.77 轮。下表选用官方模型中总参数量最接近的一款作对照。两者均在同一张 RTX 5090 上评测，两项指标都是越低越好。[官方对照权重](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
 
 | 模型 | 总参数量 | 验证损失（NLL） | 困惑度 |
 | --- | ---: | ---: | ---: |
@@ -80,8 +80,6 @@ python story_validation.py --checkpoint column-attention-256-step-62500.pt --dev
 
 每个 token 计算分数需要 `8 × 54 × m²` 次乘加。槽数翻倍，投影参数翻倍，而能算出的通道分数变成四倍。通道宽度固定时，列注意力处理长度为 `n` 的序列，计算量是 **O(n)**。全局行注意力仍需对 token 两两打分，计算量是 **O(n²)**。[列注意力 Triton 算子](channel_attention_triton.py) · [使用 RoPE 的行注意力](rotary_row_attention.py)
 
-在 GPU 训练时，列注意力的 Triton 算子分块计算分数，在反向传播时重算 Q。从第 58,061 步起，行注意力也采用了分块计算的在线 softmax，通过 PyTorch 的融合算子 SDPA 省去每个头完整的概率表。[算子验证和显存测试](verify_wide_model.py)
-
 ## 从零训练
 
 训练前先安装 CUDA 版 PyTorch，并运行上节下载语料、给故事分词的两条命令。如果使用 Windows，再安装训练算子用到的 Triton。
@@ -96,7 +94,7 @@ python -m pip install triton-windows==3.7.0.post26
 python train_full_epochs.py --cpu-optimizer --max-epochs 20 --micro-batch 40 --batch-sequences 40
 ```
 
-这条命令从第一步就使用批量 40。已发布的模型在前 58,444 步每次更新使用 32 条序列，随后改为 40 条。使用 512-token 序列块和融合行注意力时，我们在 RTX 5090 上测得微批 32 的单步张量显存峰值为 16.64 GiB，微批 40 时为 20.74 GiB。[训练代码](train_full_epochs.py) · [故事打包方式](story_packing.py)
+如果显存不够，可以调小 `--micro-batch`。保留 `--batch-sequences 40`，每次更新仍会用到 40 条序列。[训练代码](train_full_epochs.py)
 
 <details>
 <summary>从断点继续训练、查看损失曲线或导出自己的权重</summary>
@@ -107,11 +105,9 @@ python train_full_epochs.py --resume
 ```
 
 ```shell
-# 在另一个终端启动实时损失面板，默认端口为 8765。
-python live_loss.py
+# 在另一个终端启动面板，然后用浏览器打开 http://127.0.0.1:8765/ 查看损失曲线。
+python live_loss.py --host 127.0.0.1
 ```
-
-如果还想用面板暂停和继续默认的训练任务，启动面板时加上 `--trainer-python`，后面填写训练环境中 Python 解释器的完整路径。手机连同一 Wi-Fi 后，打开 `http://电脑的局域网IP:8765/` 即可操作。能访问该地址的设备都能控制训练。用面板暂停后，点页面上的 **继续训练** 即可恢复。
 
 ```shell
 # 把本地完整训练断点导出为可用于续写的权重文件。

@@ -28,7 +28,7 @@ Open `runs/story.json` and look for `full_text` to read the whole story. Change 
 
 ## TinyStories validation
 
-At step 62,500, the model had seen 819,174,849 next-token targets (1.77 epochs of a planned 20). We evaluated the released weights and the official TinyStories checkpoint closest in total parameter count on the same RTX 5090. Lower scores are better. [Pinned official checkpoint](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
+The released checkpoint is from step 62,500, after 1.77 epochs on TinyStories. The table compares it with the official model closest in total parameter count. Both were evaluated on the same RTX 5090. Lower scores are better. [Official checkpoint](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
 
 | Model | Total parameters | Validation loss (NLL) | Perplexity |
 | --- | ---: | ---: | ---: |
@@ -80,8 +80,6 @@ All eight groups apply **the same Q matrix** to their own 64 input channels, so 
 
 Scoring takes `8 × 54 × m²` multiply–accumulates per token. Doubling the slots doubles the projection weights and produces four times as many scores. At fixed channel width, column attention costs **O(n)** for a sequence of `n` tokens. Global row attention still scores pairs of token positions, with **O(n²)** cost. [Triton column kernel](channel_attention_triton.py) · [Row attention with RoPE](rotary_row_attention.py)
 
-During GPU training, the Triton column kernel computes scores in tiles and recomputes Q during the backward pass. Since step 58,061, row attention has used PyTorch’s fused SDPA with online softmax, which avoids keeping a full probability matrix for each head. [Kernel checks and benchmarks](verify_wide_model.py)
-
 ## Train from scratch
 
 For training, install CUDA PyTorch and run the two data-preparation commands above. On Windows, also install the Triton package used by the training kernel.
@@ -96,7 +94,7 @@ python -m pip install triton-windows==3.7.0.post26
 python train_full_epochs.py --cpu-optimizer --max-epochs 20 --micro-batch 40 --batch-sequences 40
 ```
 
-This starts a fresh run at batch size 40. The published run used 32 sequences per update through step 58,444, then switched to 40. With 512-token blocks and fused row attention, peak GPU memory allocated to tensors on our RTX 5090 was 16.64 GiB at microbatch 32 and 20.74 GiB at 40. [Trainer](train_full_epochs.py) · [Story packing](story_packing.py)
+If you run out of GPU memory, lower `--micro-batch`. Keeping `--batch-sequences 40` still gives you 40 sequences per update. [Trainer](train_full_epochs.py)
 
 <details>
 <summary>Resume training, view the loss curve or export your own weights</summary>
@@ -107,11 +105,9 @@ python train_full_epochs.py --resume
 ```
 
 ```shell
-# In a second terminal, serve the live loss curve on port 8765.
-python live_loss.py
+# Start the loss dashboard in a second terminal, then open http://127.0.0.1:8765/ in your browser.
+python live_loss.py --host 127.0.0.1
 ```
-
-To enable pause and resume for the default run, add `--trainer-python` followed by the full path to the training environment’s Python executable when starting the dashboard. On the same Wi-Fi, open `http://<computer-LAN-IP>:8765/`. Anyone who can reach this address can control training. If you paused from the dashboard, use its Resume button to continue.
 
 ```shell
 # Export inference weights from your full local training checkpoint.
