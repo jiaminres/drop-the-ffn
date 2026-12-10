@@ -1,6 +1,6 @@
 # 放弃静态 FFN · 用列注意力训练 TinyStories 语言模型
 
-[English](README.md) · [在 CPU 上续写](#下载权重并续写) · [查看验证结果](#tinystories-验证结果)
+[English](README.md) · [在 CPU 上续写](#下载权重并续写) · [查看验证结果](#tinystories-验证结果) · [作者的思考](#作者的思考)
 
 这个 1.07 亿参数的语言模型保留了 Transformer 的因果注意力，把八层里的前馈网络（FFN）全部换成了**列注意力**。因果注意力让一个 token 回看前面的词。列注意力让它根据自己的激活值，决定怎样组合内部的 512 个通道。
 
@@ -12,7 +12,7 @@
 
 ## 下载权重并续写
 
-使用 Python 3.12。克隆仓库后，下载 **column-attention-256-step-62500.pt**，放在与本 README 同一级的目录。模型配置和分词器已经包含在仓库里。装好依赖并下载权重后，就能在 CPU 上离线续写。[下载模型权重](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/column-attention-256-step-62500.pt) · [文件校验值](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/SHA256SUMS.txt)
+使用 Python 3.12。克隆仓库后，下载 **column-attention-256-step-121106.pt**，放在与本 README 同一级的目录。模型配置和分词器已经包含在仓库里。装好依赖并下载权重后，就能在 CPU 上离线续写。[下载模型权重](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-121106/column-attention-256-step-121106.pt) · [文件校验值](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-121106/SHA256SUMS.txt)
 
 在仓库根目录运行下面两条命令。
 
@@ -21,21 +21,23 @@
 python -m pip install -r requirements.txt
 
 # 让模型在 CPU 上接着引号里的开头写，把故事保存到 runs/story.json。
-python generate_story.py --checkpoint column-attention-256-step-62500.pt --prompt "One day, a little bird found a red ribbon." --max-new-tokens 256 --out runs/story.json
+python generate_story.py --checkpoint column-attention-256-step-121106.pt --prompt "One day, a little bird found a red ribbon." --max-new-tokens 256 --out runs/story.json
 ```
 
 打开 `runs/story.json`，其中的 `full_text` 就是包含开头的完整故事。想试自己的开头，替换引号里的英文即可。`256` 是最多续写的 token 数，模型也可以提前结束。[查看这段开头的实际续写](results/generation-example.json)
 
 ## TinyStories 验证结果
 
-这份权重保存在第 62,500 步，相当于训练了 1.77 轮。下表选用官方模型中总参数量最接近的一款作对照。两者均在同一张 RTX 5090 上评测，两项指标都是越低越好。[官方对照权重](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
+这份权重保存在第 121,106 步，相当于训练了 3.80 轮。下表选用官方模型中总参数量最接近的一款作对照。两者均在同一张 RTX 5090 上评测，两项指标都是越低越好。[官方对照权重](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
 
 | 模型 | 总参数量 | 验证损失（NLL） | 困惑度 |
 | --- | ---: | ---: | ---: |
-| **列注意力 · 256 槽** | **107,279,872** | **1.41145** | **4.10189** |
+| **列注意力 · 256 槽** | **107,279,872** | **1.37290** | **3.94677** |
 | 官方 TinyStories-2Layers-33M | 78,748,672 | 1.56327 | 4.77440 |
 
 我们取官方验证文件开头的 1,401 篇完整故事，其中 262 篇也完整地出现在训练集里。两个模型读到的输入相同，只对其余 1,139 篇的 215,176 个目标 token 计分。NLL 是真实下一个 token 的平均负对数概率，困惑度等于 `exp(NLL)`。列注意力模型比官方对照多 36.2% 的参数，两者的层数、位置编码和训练历史也不同。要单独衡量替换 FFN 带来的效果，还需要在相同参数量和训练预算下做对照。[完整评测记录](results/comparison.json) · [验证损失随训练步数的变化](results/validation-history.csv)
+
+从第 115,000 步至第 121,000 步，验证损失在 1.371 至 1.376 之间波动。想直接看看两个模型写出来的故事，可以打开发布页。里面有十段验证集开头、两款模型各自的完整续写原文和中文翻译。[查看十组续写对照](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-121106)
 
 ### 复现验证分数
 
@@ -57,7 +59,7 @@ python prepare_data.py
 python story_validation.py --official --device cuda --threads 8 --out runs/official-score.json
 
 # 在同一批故事上评测列注意力模型，把结果保存到 column-score.json。
-python story_validation.py --checkpoint column-attention-256-step-62500.pt --device cuda --threads 8 --out runs/column-score.json
+python story_validation.py --checkpoint column-attention-256-step-121106.pt --device cuda --threads 8 --out runs/column-score.json
 ```
 
 评测脚本默认使用 BF16 混合精度，每次处理 4 个长度不超过 512 token 的序列块。如果用 CPU 评测，把两条评测命令中的 `--device cuda` 都改成 `--device cpu`。生成的 JSON 文件里，`story_val_nll` 是验证损失，`story_val_ppl` 是困惑度。[评测代码](story_validation.py)
@@ -79,6 +81,16 @@ python story_validation.py --checkpoint column-attention-256-step-62500.pt --dev
 八组各自输入 64 个通道，但都乘**同一张 Q 矩阵**。这张矩阵用八次，参数只算一份。输出投影同时接收八组结果，所以它的输入宽度是 `8m`。
 
 每个 token 计算分数需要 `8 × 54 × m²` 次乘加。槽数翻倍，投影参数翻倍，而能算出的通道分数变成四倍。通道宽度固定时，列注意力处理长度为 `n` 的序列，计算量是 **O(n)**。全局行注意力仍需对 token 两两打分，计算量是 **O(n²)**。[列注意力 Triton 算子](channel_attention_triton.py) · [使用 RoPE 的行注意力](rotary_row_attention.py)
+
+## 作者的思考
+
+在有限数值精度和有限上下文下，我把语言模型想成一台状态极多的有限状态机。即使读到同一个词，前文不同，激活也可能进入不同的状态，给出不同的下一词概率。这让我想问，究竟有多少计算路径需要提前写进权重，又有多少可以由输入在推理时决定？
+
+我用河道和水流来理解它。训练静态权重，像在一片土地上预先挖出纵横交错的河道。推理时，水从不同入口流进，沿途分流、汇合，最终到达不同出口。河道像 FFN 的权重矩阵，水流像激活。我说河道的“状态密度低”、水流的“状态密度高”，指的是一次推理中河道的位置固定，水流却随输入不断变化。在普通 FFN 中，输入会改变哪些特征被激活，各通道仍通过同一组学到的矩阵组合。
+
+自注意力给了我另一种思路。学到的投影提供比较工具，各位置的激活相互匹配，决定当前 token 要从哪些位置取多少信息。我把这个思路移到通道之间，让每个输出槽根据当前 token 选择怎样组合输入值。如果许多输入都适合同一种组合，模型可以学会反复使用近似固定的混合权重。我更感兴趣的是，换一个上下文，它会在什么时候改用另一套组合。能否借此完整复现任意 FFN，还要考虑 softmax 的归一化约束、Q/K 的维度和 FFN 的非线性。
+
+再往前想一步，如果有一套固定的数学算法，本身足以在丰富的状态之间完成所需的推理，是否可以只训练区分输入 token 的嵌入（embedding），并把同一张表用于输出？这取决于算法能否承担那些通常由可学习层完成的变换。这个 TinyStories 模型仍然训练多组投影，它只检验了这个设想的第一步。
 
 ## 从零训练
 

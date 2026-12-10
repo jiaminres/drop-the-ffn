@@ -1,6 +1,6 @@
 {
-  "checkpoint": "column-attention-256-step-62500.pt",
-  "step": 62500,
+  "checkpoint": "column-attention-256-step-121106.pt",
+  "step": 121106,
   "settings": {
     "decoding": "greedy",
     "do_sample": false,
@@ -17,9 +17,9 @@
     "tokenizer_sha256": "f6ed3d307010c244c22aeffbde05f419cf277c23e64cf98b673cac5449cfeff5"
   },
   "prompt": "One day, a little bird found a red ribbon.",
-  "continuation": " The bird liked the ribbon very much. It was a very pretty ribbon. The bird wanted to show the ribbon to its friends.\nThe bird flew to its friends and said, \"Look at my red ribbon! I found it in the park.\" The friends looked at the ribbon and said, \"Wow, that is a nice ribbon! Can we play with it?\"\nThe bird said, \"Yes, let's play with the ribbon!\" They all played with the ribbon and had lots of fun. They took turns holding the ribbon and making it into a bow.\nAfter playing, the bird and its friends were tired. They sat under a big tree and ate some yummy snacks. They were happy to share the red ribbon with their friends.\nThe bird and its friends played with the ribbon all day long. They were very happy to have each other as friends. And they all knew that they would always have fun playing with the red ribbon.",
+  "continuation": " The bird liked the ribbon very much. It wanted to show it to its friend, the squirrel. So, the bird flew to the squirrel's tree.\nWhen the bird got to the tree, it saw a big cat. The cat wanted the ribbon too. The bird was scared, but it did not want to give up the ribbon. The bird thought of a plan.\nThe bird found a big stick. It picked up the stick and flew back to the cat. The bird dropped the red ribbon on the cat's head. The cat was happy and did not want the ribbon anymore. The bird and the cat became friends and played together all day.",
   "prompt_tokens": 11,
-  "continuation_tokens": 192,
-  "generated_tokens": 193,
+  "continuation_tokens": 133,
+  "generated_tokens": 134,
   "stop_reason": "eos"
 }

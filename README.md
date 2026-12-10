@@ -1,6 +1,6 @@
 # Drop the FFN · A Column Attention Transformer for TinyStories
 
-[简体中文](README.zh-CN.md) · [Try it on CPU](#try-the-checkpoint) · [Validation results](#tinystories-validation)
+[简体中文](README.zh-CN.md) · [Try it on CPU](#try-the-checkpoint) · [Validation results](#tinystories-validation) · [Author reflections](#author-reflections)
 
 This 107M-parameter language model replaces the static feed-forward network (FFN) in all eight Transformer blocks with **column attention**. Ordinary causal attention lets each token look back at earlier tokens. Column attention lets that token use its own activations to decide how to mix its 512 channels.
 
@@ -12,7 +12,7 @@ We want capable language models to run directly on personal computers and robots
 
 ## Try the checkpoint
 
-Use Python 3.12. Clone this repository, then download **column-attention-256-step-62500.pt** into the directory containing this README. The repository includes the model configuration and tokenizer. Once the weights and Python packages are in place, you can generate a story offline on CPU. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/column-attention-256-step-62500.pt) · [Checksum](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-62500/SHA256SUMS.txt)
+Use Python 3.12. Clone this repository, then download **column-attention-256-step-121106.pt** into the directory containing this README. The repository includes the model configuration and tokenizer. Once the weights and Python packages are in place, you can generate a story offline on CPU. [Download weights](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-121106/column-attention-256-step-121106.pt) · [Checksum](https://github.com/jiaminres/drop-the-ffn/releases/download/column-attention-256-step-121106/SHA256SUMS.txt)
 
 Run these commands from the repository root.
 
@@ -21,21 +21,23 @@ Run these commands from the repository root.
 python -m pip install -r requirements.txt
 
 # Continue the quoted opening on CPU and save the result to runs/story.json.
-python generate_story.py --checkpoint column-attention-256-step-62500.pt --prompt "One day, a little bird found a red ribbon." --max-new-tokens 256 --out runs/story.json
+python generate_story.py --checkpoint column-attention-256-step-121106.pt --prompt "One day, a little bird found a red ribbon." --max-new-tokens 256 --out runs/story.json
 ```
 
 Open `runs/story.json` and look for `full_text` to read the whole story. Change the text in quotes to try your own opening. The model can write up to 256 new tokens and stop earlier if it reaches the end of the story. [Read the sample output](results/generation-example.json)
 
 ## TinyStories validation
 
-The released checkpoint is from step 62,500, after 1.77 epochs on TinyStories. The table compares it with the official model closest in total parameter count. Both were evaluated on the same RTX 5090. Lower scores are better. [Official checkpoint](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
+The released checkpoint is from step 121,106, after 3.80 epochs on TinyStories. The table compares it with the official model closest in total parameter count. Both were evaluated on the same RTX 5090. Lower scores are better. [Official checkpoint](https://huggingface.co/roneneldan/TinyStories-2Layers-33M/tree/f9cb5b1e9f9664843c179b9f7115d610c6df1be0)
 
 | Model | Total parameters | Validation loss (NLL) | Perplexity |
 | --- | ---: | ---: | ---: |
-| **Column Attention · 256 slots** | **107,279,872** | **1.41145** | **4.10189** |
+| **Column Attention · 256 slots** | **107,279,872** | **1.37290** | **3.94677** |
 | Official TinyStories-2Layers-33M | 78,748,672 | 1.56327 | 4.77440 |
 
 Of the first 1,401 complete validation stories, 262 had the exact same token sequence as a training story. Both models saw the same inputs. Only the other 1,139 stories counted toward the score, giving 215,176 next-token targets. NLL is the average negative log probability of those tokens, and perplexity is `exp(NLL)`. Our model has 36.2% more parameters, and the models also differ in depth, positional encoding and training history. A comparison at equal size and training budget would help isolate the effect of replacing the FFN. [Full results](results/comparison.json) · [Validation history](results/validation-history.csv)
+
+Between steps 115,000 and 121,000, validation NLL ranged from 1.371 to 1.376. To see how the two models write, open the release page. It includes ten held-out story openings, the full greedy continuations from both models and Chinese translations. [Read the ten comparisons](https://github.com/jiaminres/drop-the-ffn/releases/tag/column-attention-256-step-121106)
 
 ### Reproduce the scores
 
@@ -57,7 +59,7 @@ python prepare_data.py
 python story_validation.py --official --device cuda --threads 8 --out runs/official-score.json
 
 # Score the column-attention checkpoint on the same stories and save its results.
-python story_validation.py --checkpoint column-attention-256-step-62500.pt --device cuda --threads 8 --out runs/column-score.json
+python story_validation.py --checkpoint column-attention-256-step-121106.pt --device cuda --threads 8 --out runs/column-score.json
 ```
 
 The scorer defaults to BF16 mixed precision and processes four blocks of up to 512 tokens at a time. To evaluate on CPU, use `--device cpu` in both scoring commands. In either output file, `story_val_nll` is the loss and `story_val_ppl` is the perplexity. [Scoring code](story_validation.py)
@@ -79,6 +81,16 @@ With `m` slots per group and the other dimensions fixed, the four projections ha
 All eight groups apply **the same Q matrix** to their own 64 input channels, so its weights count once. The output projection takes all eight groups together, giving it `8m` input channels.
 
 Scoring takes `8 × 54 × m²` multiply–accumulates per token. Doubling the slots doubles the projection weights and produces four times as many scores. At fixed channel width, column attention costs **O(n)** for a sequence of `n` tokens. Global row attention still scores pairs of token positions, with **O(n²)** cost. [Triton column kernel](channel_attention_triton.py) · [Row attention with RoPE](rotary_row_attention.py)
+
+## Author reflections
+
+With finite numerical precision and a bounded context, I picture a language model as a finite-state machine with an enormous number of possible states. The same word can lead to different activations and different next-token probabilities depending on what came before it. How many computational paths do we need to store in the weights, and how many can the input determine at inference time?
+
+I think of training static weights as digging a network of river channels across a landscape. At inference time, water enters at different points, divides, meets other streams and reaches different outlets. The riverbeds are the FFN's weight matrices and the water is the activation. By “low state density” in the riverbeds and “high state density” in the water, I mean that the beds stay in place during inference while the flow changes with every input. A conventional FFN activates different features for different inputs and combines them through the same learned matrices.
+
+Self-attention suggested another possibility. Learned projections provide a way to compare activations, and the activations determine how much information each token draws from each position. I wanted to apply that idea across channels. Each output slot can choose its mixture of input values for this token. On some inputs the scores could settle into a nearly fixed pattern and reuse a channel mixture. What interests me is when a new context changes that mixture. Establishing equivalence to an arbitrary FFN would require accounting for softmax normalization, the Q/K dimensions and the FFN's nonlinearity.
+
+At the extreme, could a fixed mathematical algorithm carry out all the necessary reasoning over those states, leaving only the token embeddings to learn? The embeddings could distinguish the inputs and serve as the output vocabulary too. This depends on finding an algorithm that can perform the transformations learned layers usually provide. The TinyStories experiment takes a first step with a model that still learns its projections.
 
 ## Train from scratch
 
